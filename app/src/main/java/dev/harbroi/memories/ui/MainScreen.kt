@@ -904,7 +904,6 @@ private fun MediaLargeTile(
             )
         }
 
-        // Backed-up indicator on lower left
         Surface(
             color = Color.Black.copy(alpha = 0.55f),
             shape = CircleShape,

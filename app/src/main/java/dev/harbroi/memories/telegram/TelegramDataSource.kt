@@ -20,7 +20,7 @@ class TelegramDataSource(
     private val fileId: Int,
     private val knownFileSize: Long,
     private val onProgress: ((Long, Long) -> Unit)? = null
-) : BaseDataSource(/* isNetwork = */ true) {
+) : BaseDataSource(true) {
 
     private var uri: Uri? = null
     private var position: Long = 0L

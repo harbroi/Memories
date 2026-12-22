@@ -272,7 +272,6 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         } catch (_: SecurityException) {
-            // Permission not granted yet
         } catch (_: Exception) {
         }
         result
