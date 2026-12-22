@@ -5,20 +5,22 @@ on:
     types: [closed]
     branches:
       - main
+  release:
+    types: [published]
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    if: github.event.pull_request.merged == true
+    if: (github.event_name == 'pull_request' && github.event.pull_request.merged == true) || github.event_name == 'release'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout main branch
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || 'main' }}
           fetch-depth: 0
 
       - name: Set up JDK 25
@@ -41,9 +43,11 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Prepare release metadata & changelog
+      - name: Prepare APK & changelog
         id: release_meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -51,46 +55,58 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "1.0")
-          BASE_TAG="v${VERSION_NAME}"
-          if git rev-parse "$BASE_TAG" >/dev/null 2>&1; then
-            TAG_NAME="${BASE_TAG}-pr${PR_NUMBER}"
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG_NAME="${RELEASE_TAG}"
+            if [[ "$TAG_NAME" == v* ]]; then
+              APK_NAME="Memories_${TAG_NAME}.apk"
+            else
+              APK_NAME="Memories_v${TAG_NAME}.apk"
+            fi
           else
-            TAG_NAME="${BASE_TAG}"
+            BASE_TAG="v${VERSION_NAME}"
+            if git rev-parse "$BASE_TAG" >/dev/null 2>&1; then
+              TAG_NAME="${BASE_TAG}-pr${PR_NUMBER}"
+            else
+              TAG_NAME="${BASE_TAG}"
+            fi
+            APK_NAME="Memories_v${VERSION_NAME}.apk"
+
+            PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+
+            {
+              echo "## What's Changed"
+              echo ""
+              echo "### Merged Pull Request"
+              echo "- **#${PR_NUMBER}**: ${PR_TITLE} (by @${PR_AUTHOR})"
+              if [ -n "$PR_BODY" ]; then
+                echo ""
+                echo "### PR Notes"
+                echo "${PR_BODY}"
+              fi
+              echo ""
+              echo "### Commits"
+              if [ -n "$PREV_TAG" ]; then
+                git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h) — %an"
+                echo ""
+                echo ""
+                echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG_NAME}"
+              else
+                git log --no-merges --pretty=format:"- %s (%h) — %an" -n 20
+                echo ""
+              fi
+            } > release_notes.md
+
+            echo "release_title=Memories ${TAG_NAME} - ${PR_TITLE}" >> "$GITHUB_OUTPUT"
           fi
-          APK_NAME="Memories_v${VERSION_NAME}.apk"
 
           cp app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
 
-          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-
-          {
-            echo "## What's Changed"
-            echo ""
-            echo "### Merged Pull Request"
-            echo "- **#${PR_NUMBER}**: ${PR_TITLE} (by @${PR_AUTHOR})"
-            if [ -n "$PR_BODY" ]; then
-              echo ""
-              echo "### PR Notes"
-              echo "${PR_BODY}"
-            fi
-            echo ""
-            echo "### Commits"
-            if [ -n "$PREV_TAG" ]; then
-              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h) — %an"
-              echo ""
-              echo ""
-              echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG_NAME}"
-            else
-              git log --no-merges --pretty=format:"- %s (%h) — %an" -n 20
-              echo ""
-            fi
-          } > release_notes.md
-
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "release_title=Memories ${TAG_NAME} - ${PR_TITLE}" >> "$GITHUB_OUTPUT"
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (on PR merge)
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -99,3 +115,12 @@ jobs:
             --title "${{ steps.release_meta.outputs.release_title }}" \
             --notes-file release_notes.md \
             --target main
+
+      - name: Upload APK to GitHub Release (on manual Release)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ steps.release_meta.outputs.tag_name }}" \
+            "${{ steps.release_meta.outputs.apk_name }}" \
+            --clobber
