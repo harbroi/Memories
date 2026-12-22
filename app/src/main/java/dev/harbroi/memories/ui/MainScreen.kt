@@ -1,0 +1,1171 @@
+package dev.harbroi.memories.ui
+
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Size
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import dev.harbroi.memories.R
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import dev.harbroi.memories.telegram.LocalMediaItem
+import dev.harbroi.memories.telegram.SidebarSection
+import dev.harbroi.memories.telegram.TelegramFileItem
+import dev.harbroi.memories.telegram.TelegramService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private sealed interface GalleryEntry {
+    data class Cloud(val item: TelegramFileItem) : GalleryEntry {
+        val dateMillis: Long get() = item.dateMillis
+        val isVideo: Boolean get() = item.isVideo
+        val isBackedUp: Boolean get() = true
+    }
+
+    data class Local(val item: LocalMediaItem) : GalleryEntry {
+        val dateMillis: Long get() = item.dateTakenMillis
+        val isVideo: Boolean get() = item.isVideo
+        val isBackedUp: Boolean get() = item.isUploaded
+    }
+}
+
+private sealed interface TimelineGridItem {
+    data class MonthHeader(val title: String) : TimelineGridItem
+    data class DayHeader(val title: String, val cloudMessageIds: List<Long>) : TimelineGridItem
+    data class MediaTile(val entry: GalleryEntry) : TimelineGridItem
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(
+    viewModel: MemoriesViewModel,
+    onRequestBiometricUnlock: () -> Unit
+) {
+    val selectedSection by viewModel.selectedSection.collectAsState()
+    val allCloudFiles by viewModel.allCloudFiles.collectAsState()
+    val localCameraItems by viewModel.localCameraItems.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val isSyncing by viewModel.isSyncing.collectAsState()
+    val syncStatusText by viewModel.syncStatusText.collectAsState()
+    val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
+    val biometricLockEnabled by viewModel.biometricLockEnabled.collectAsState()
+    val isLockedUnlocked by viewModel.isLockedFolderUnlocked.collectAsState()
+    val thumbnailCache by viewModel.thumbnailCache.collectAsState()
+    val userProfile by viewModel.userProfile.collectAsState()
+    val gridColumns by viewModel.gridColumns.collectAsState()
+    val uploadJobs by viewModel.uploadJobs.collectAsState()
+    val uploadProgressByName by viewModel.uploadProgressByName.collectAsState()
+    val queuedFileNames by viewModel.queuedFileNames.collectAsState()
+    val hasActiveUploads = isSyncing || uploadJobs.any {
+        it.state == dev.harbroi.memories.telegram.UploadState.ACTIVE ||
+            it.state == dev.harbroi.memories.telegram.UploadState.QUEUED
+    }
+
+    var viewingTarget by remember { mutableStateOf<MediaPreviewTarget?>(null) }
+    var selectedMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val targetFolder = if (selectedSection == SidebarSection.LOCKED) {
+                TelegramService.LOCKED_FOLDER_PATH
+            } else {
+                "/"
+            }
+            viewModel.uploadUris(uris, targetFolder)
+        }
+    }
+
+    if (viewingTarget != null) {
+        BackHandler { viewingTarget = null }
+        val rawTarget = viewingTarget!!
+        val target = if (rawTarget is MediaPreviewTarget.Local) {
+            val cloudMatch = allCloudFiles.find {
+                it.name.equals(rawTarget.item.displayName, ignoreCase = true)
+            }
+            if (cloudMatch != null) {
+                MediaPreviewTarget.Cloud(cloudMatch)
+            } else {
+                val isBackedUpNow = localCameraItems.find { it.id == rawTarget.item.id }?.isUploaded == true
+                MediaPreviewTarget.Local(rawTarget.item.copy(isUploaded = isBackedUpNow))
+            }
+        } else {
+            rawTarget
+        }
+        val cloudItem = (target as? MediaPreviewTarget.Cloud)?.item
+        val localUploadProgress = if (target is MediaPreviewTarget.Local) {
+            uploadProgressByName[target.item.displayName.lowercase()]
+        } else null
+        MediaViewerScreen(
+            target = target,
+            service = viewModel.service,
+            isLocked = cloudItem?.folderPath == TelegramService.LOCKED_FOLDER_PATH,
+            uploadProgress = localUploadProgress,
+            onBack = { viewingTarget = null },
+            onToggleLock = {
+                if (cloudItem != null) {
+                    if (cloudItem.folderPath == TelegramService.LOCKED_FOLDER_PATH) {
+                        viewModel.removeFromLocked(listOf(cloudItem))
+                    } else {
+                        viewModel.moveToLocked(listOf(cloudItem))
+                    }
+                }
+                viewingTarget = null
+            },
+            onDelete = {
+                if (cloudItem != null) {
+                    viewModel.deleteFiles(listOf(cloudItem))
+                }
+                viewingTarget = null
+            },
+            onUploadLocal = { local ->
+                viewModel.uploadUris(listOf(Uri.parse(local.uriString)), "/")
+            }
+        )
+        return
+    }
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Memories",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = userProfile.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                SidebarSection.entries.forEach { section ->
+                    val icon = when (section) {
+                        SidebarSection.PHOTOS -> Icons.Default.PhotoLibrary
+                        SidebarSection.MEMORIES -> Icons.Default.AutoAwesome
+                        SidebarSection.LOCKED -> Icons.Default.Lock
+                        SidebarSection.SETTINGS -> Icons.Default.Settings
+                        SidebarSection.ABOUT -> Icons.Default.Info
+                    }
+                    NavigationDrawerItem(
+                        label = { Text(section.label) },
+                        selected = selectedSection == section,
+                        onClick = {
+                            viewModel.selectSection(section)
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(icon, contentDescription = section.label) },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
+            }
+        }
+    ) {
+        val isSelectionMode = selectedMessageIds.isNotEmpty()
+        BackHandler(enabled = isSelectionMode) {
+            selectedMessageIds = emptySet()
+        }
+
+        if (showDeleteConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirmDialog = false },
+                title = { Text("Delete ${selectedMessageIds.size} item(s)?") },
+                text = { Text("This will permanently delete the selected media from Telegram.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val toDelete = allCloudFiles.filter { it.messageId in selectedMessageIds }
+                        viewModel.deleteFiles(toDelete)
+                        selectedMessageIds = emptySet()
+                        showDeleteConfirmDialog = false
+                    }) {
+                        Text("Delete")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirmDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        Scaffold(
+            topBar = {
+                if (isSelectionMode) {
+                    TopAppBar(
+                        title = { Text("${selectedMessageIds.size} selected") },
+                        navigationIcon = {
+                            IconButton(onClick = { selectedMessageIds = emptySet() }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = {
+                                val visibleCloudIds = allCloudFiles
+                                    .filter {
+                                        if (selectedSection == SidebarSection.LOCKED) {
+                                            it.folderPath == TelegramService.LOCKED_FOLDER_PATH
+                                        } else {
+                                            it.folderPath != TelegramService.LOCKED_FOLDER_PATH
+                                        }
+                                    }
+                                    .map { it.messageId }
+                                    .toSet()
+                                selectedMessageIds = if (selectedMessageIds == visibleCloudIds) {
+                                    emptySet()
+                                } else {
+                                    visibleCloudIds
+                                }
+                            }) {
+                                Icon(Icons.Default.SelectAll, contentDescription = "Select All")
+                            }
+                            IconButton(onClick = { showDeleteConfirmDialog = true }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete selected")
+                            }
+                        }
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            if (selectedSection == SidebarSection.PHOTOS) {
+                                val backedUpCount = allCloudFiles.count {
+                                    it.folderPath != TelegramService.LOCKED_FOLDER_PATH
+                                }
+                                val formatted = java.text.NumberFormat.getInstance().format(backedUpCount)
+                                Text("Photos ($formatted)")
+                            } else {
+                                Text(selectedSection.label)
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Menu")
+                            }
+                        },
+                        actions = {
+                            if (selectedSection == SidebarSection.PHOTOS) {
+                                if (hasActiveUploads) {
+                                    IconButton(onClick = { viewModel.cancelUploads() }) {
+                                        Icon(Icons.Default.Cancel, contentDescription = "Cancel upload")
+                                    }
+                                } else {
+                                    IconButton(onClick = { viewModel.syncCameraFolder(ignoreDeleted = true) }) {
+                                        Icon(Icons.Default.Backup, contentDescription = "Backup DCIM/Camera")
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            },
+            floatingActionButton = {
+                if (selectedSection == SidebarSection.PHOTOS ||
+                    (selectedSection == SidebarSection.LOCKED && isLockedUnlocked)
+                ) {
+                    FloatingActionButton(
+                        onClick = { mediaPicker.launch(arrayOf("image/*", "video/*")) },
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Upload Photo or Video")
+                    }
+                }
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                if (isSyncing || isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (!syncStatusText.isNullOrBlank() && selectedSection == SidebarSection.PHOTOS) {
+                    Text(
+                        text = syncStatusText!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
+                when (selectedSection) {
+                    SidebarSection.PHOTOS -> {
+                        val cloudEntries = allCloudFiles
+                            .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                            .map { GalleryEntry.Cloud(it) }
+                        val allCloudNames = allCloudFiles.map { it.name.lowercase() }.toSet()
+                        val localOnlyEntries = localCameraItems
+                            .filter { !allCloudNames.contains(it.displayName.lowercase()) }
+                            .map { GalleryEntry.Local(it) }
+
+                        val combined = (cloudEntries + localOnlyEntries).sortedByDescending {
+                            when (it) {
+                                is GalleryEntry.Cloud -> it.dateMillis
+                                is GalleryEntry.Local -> it.dateMillis
+                            }
+                        }
+                        GooglePhotosTimelineGrid(
+                            entries = combined,
+                            columns = gridColumns,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            thumbnailCache = thumbnailCache,
+                            selectedMessageIds = selectedMessageIds,
+                            uploadProgressByName = uploadProgressByName,
+                            queuedFileNames = queuedFileNames,
+                            isRefreshing = isLoading,
+                            onRefresh = { viewModel.refreshAll() },
+                            onToggleDaySelection = { dayIds ->
+                                val allSelected = dayIds.all { it in selectedMessageIds }
+                                selectedMessageIds = if (allSelected) {
+                                    selectedMessageIds - dayIds.toSet()
+                                } else {
+                                    selectedMessageIds + dayIds
+                                }
+                            },
+                            onRequestThumbnail = { viewModel.loadThumbnail(it) },
+                            onClick = { entry ->
+                                                        if (isSelectionMode && entry is GalleryEntry.Cloud) {
+                                    val id = entry.item.messageId
+                                    selectedMessageIds = if (id in selectedMessageIds) {
+                                        selectedMessageIds - id
+                                    } else {
+                                        selectedMessageIds + id
+                                    }
+                                } else {
+                                    viewingTarget = when (entry) {
+                                        is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(entry.item)
+                                        is GalleryEntry.Local -> MediaPreviewTarget.Local(entry.item)
+                                    }
+                                }
+                            },
+                            onLongClick = { entry ->
+                                if (entry is GalleryEntry.Cloud) {
+                                    val id = entry.item.messageId
+                                    selectedMessageIds = selectedMessageIds + id
+                                }
+                            }
+                        )
+                    }
+
+                    SidebarSection.MEMORIES -> {
+                        val endCal = Calendar.getInstance().apply {
+                            add(Calendar.YEAR, -1)
+                            set(Calendar.HOUR_OF_DAY, 23)
+                            set(Calendar.MINUTE, 59)
+                            set(Calendar.SECOND, 59)
+                            set(Calendar.MILLISECOND, 999)
+                        }
+                        val startCal = Calendar.getInstance().apply {
+                            add(Calendar.YEAR, -1)
+                            add(Calendar.DAY_OF_YEAR, -2)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        val startMillis = startCal.timeInMillis
+                        val endMillis = endCal.timeInMillis
+                        val memoryFiles = allCloudFiles
+                            .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                            .filter { it.isImage && it.dateMillis in startMillis..endMillis }
+                            .sortedByDescending { it.dateMillis }
+                            .map { GalleryEntry.Cloud(it) }
+
+                        GooglePhotosTimelineGrid(
+                            entries = memoryFiles,
+                            columns = gridColumns,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            thumbnailCache = thumbnailCache,
+                            selectedMessageIds = selectedMessageIds,
+                            onToggleDaySelection = { dayIds ->
+                                val allSelected = dayIds.all { it in selectedMessageIds }
+                                selectedMessageIds = if (allSelected) {
+                                    selectedMessageIds - dayIds.toSet()
+                                } else {
+                                    selectedMessageIds + dayIds
+                                }
+                            },
+                            emptyMessage = "No memories",
+                            onRequestThumbnail = { viewModel.loadThumbnail(it) },
+                            onClick = { entry ->
+                                                        if (isSelectionMode && entry is GalleryEntry.Cloud) {
+                                    val id = entry.item.messageId
+                                    selectedMessageIds = if (id in selectedMessageIds) {
+                                        selectedMessageIds - id
+                                    } else {
+                                        selectedMessageIds + id
+                                    }
+                                } else {
+                                    viewingTarget = when (entry) {
+                                        is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(entry.item)
+                                        is GalleryEntry.Local -> MediaPreviewTarget.Local(entry.item)
+                                    }
+                                }
+                            },
+                            onLongClick = { entry ->
+                                if (entry is GalleryEntry.Cloud) {
+                                    selectedMessageIds = selectedMessageIds + entry.item.messageId
+                                }
+                            }
+                        )
+                    }
+
+                    SidebarSection.LOCKED -> {
+                        if (!isLockedUnlocked) {
+                            BiometricLockScreen(
+                                onUnlockClick = onRequestBiometricUnlock
+                            )
+                        } else {
+                            val lockedEntries = allCloudFiles
+                                .filter { it.folderPath == TelegramService.LOCKED_FOLDER_PATH }
+                                .map { GalleryEntry.Cloud(it) }
+                            GooglePhotosTimelineGrid(
+                                entries = lockedEntries,
+                                columns = gridColumns,
+                                onColumnsChanged = { viewModel.setGridColumns(it) },
+                                thumbnailCache = thumbnailCache,
+                                selectedMessageIds = selectedMessageIds,
+                                onToggleDaySelection = { dayIds ->
+                                    val allSelected = dayIds.all { it in selectedMessageIds }
+                                    selectedMessageIds = if (allSelected) {
+                                        selectedMessageIds - dayIds.toSet()
+                                    } else {
+                                        selectedMessageIds + dayIds
+                                    }
+                                },
+                                onRequestThumbnail = { viewModel.loadThumbnail(it) },
+                                onClick = { entry ->
+                                                                if (isSelectionMode && entry is GalleryEntry.Cloud) {
+                                        val id = entry.item.messageId
+                                        selectedMessageIds = if (id in selectedMessageIds) {
+                                            selectedMessageIds - id
+                                        } else {
+                                            selectedMessageIds + id
+                                        }
+                                    } else {
+                                        viewingTarget = when (entry) {
+                                            is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(entry.item)
+                                            is GalleryEntry.Local -> MediaPreviewTarget.Local(entry.item)
+                                        }
+                                    }
+                                },
+                                onLongClick = { entry ->
+                                    if (entry is GalleryEntry.Cloud) {
+                                        selectedMessageIds = selectedMessageIds + entry.item.messageId
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    SidebarSection.SETTINGS -> {
+                        SettingsScreen(
+                            autoSyncEnabled = autoSyncEnabled,
+                            onAutoSyncChanged = { viewModel.setAutoSyncEnabled(it) },
+                            biometricLockEnabled = biometricLockEnabled,
+                            onBiometricLockChanged = { viewModel.setBiometricLockEnabled(it) },
+                            isSyncing = isSyncing,
+                            syncStatusText = syncStatusText,
+                            onSyncNow = { viewModel.syncCameraFolder(ignoreDeleted = true) },
+                            userName = userProfile.displayName,
+                            onLogout = { viewModel.logout() }
+                        )
+                    }
+
+                    SidebarSection.ABOUT -> {
+                        AboutScreen()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GooglePhotosTimelineGrid(
+    entries: List<GalleryEntry>,
+    columns: Int,
+    onColumnsChanged: (Int) -> Unit,
+    thumbnailCache: Map<Int, String>,
+    selectedMessageIds: Set<Long>,
+    uploadProgressByName: Map<String, Float> = emptyMap(),
+    queuedFileNames: Set<String> = emptySet(),
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onToggleDaySelection: (List<Long>) -> Unit,
+    emptyMessage: String = "No photos or videos yet",
+    onRequestThumbnail: (Int) -> Unit,
+    onClick: (GalleryEntry) -> Unit,
+    onLongClick: (GalleryEntry) -> Unit
+) {
+    if (entries.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = emptyMessage,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+
+    val timelineItems = remember(entries) { buildTimelineItems(entries) }
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(columns) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var zoomAcc = 1f
+                    var currentCols = columns
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.count { it.pressed } >= 2) {
+                            val zoom = event.calculateZoom()
+                            if (zoom != 1f) {
+                                zoomAcc *= zoom
+                                if (zoomAcc < 0.8f && currentCols < 4) {
+                                    currentCols++
+                                    onColumnsChanged(currentCols)
+                                    zoomAcc = 1f
+                                } else if (zoomAcc > 1.25f && currentCols > 2) {
+                                    currentCols--
+                                    onColumnsChanged(currentCols)
+                                    zoomAcc = 1f
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+        items(
+            items = timelineItems,
+            key = { item ->
+                when (item) {
+                    is TimelineGridItem.MonthHeader -> "m_${item.title}"
+                    is TimelineGridItem.DayHeader -> "d_${item.title}"
+                    is TimelineGridItem.MediaTile -> when (val e = item.entry) {
+                        is GalleryEntry.Cloud -> "c_${e.item.messageId}"
+                        is GalleryEntry.Local -> "l_${e.item.id}"
+                    }
+                }
+            },
+            contentType = { item ->
+                when (item) {
+                    is TimelineGridItem.MonthHeader -> 0
+                    is TimelineGridItem.DayHeader -> 1
+                    is TimelineGridItem.MediaTile -> 2
+                }
+            },
+            span = { item ->
+                when (item) {
+                    is TimelineGridItem.MonthHeader, is TimelineGridItem.DayHeader -> GridItemSpan(columns)
+                    is TimelineGridItem.MediaTile -> GridItemSpan(1)
+                }
+            }
+        ) { item ->
+            when (item) {
+                is TimelineGridItem.MonthHeader -> {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(start = 8.dp, top = 16.dp, bottom = 4.dp)
+                    )
+                }
+                is TimelineGridItem.DayHeader -> {
+                    val isSelectionMode = selectedMessageIds.isNotEmpty()
+                    val allDaySelected = item.cloudMessageIds.isNotEmpty() &&
+                        item.cloudMessageIds.all { it in selectedMessageIds }
+                    Row(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isSelectionMode && item.cloudMessageIds.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onToggleDaySelection(item.cloudMessageIds) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (allDaySelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = if (allDaySelected) "Deselect day" else "Select day",
+                                    tint = if (allDaySelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                is TimelineGridItem.MediaTile -> {
+                    val isSelected = item.entry is GalleryEntry.Cloud &&
+                        item.entry.item.messageId in selectedMessageIds
+                    val uploadProgress = if (item.entry is GalleryEntry.Local) {
+                        uploadProgressByName[item.entry.item.displayName.lowercase()]
+                    } else null
+                    val isQueued = item.entry is GalleryEntry.Local &&
+                        uploadProgress == null &&
+                        item.entry.item.displayName.lowercase() in queuedFileNames
+                    Box(modifier = Modifier.animateItem()) {
+                        MediaLargeTile(
+                            entry = item.entry,
+                            thumbnailCache = thumbnailCache,
+                            isSelectionMode = selectedMessageIds.isNotEmpty(),
+                            isSelected = isSelected,
+                            uploadProgress = uploadProgress,
+                            isQueued = isQueued,
+                            onRequestThumbnail = onRequestThumbnail,
+                            onClick = { onClick(item.entry) },
+                            onLongClick = { onLongClick(item.entry) }
+                        )
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaLargeTile(
+    entry: GalleryEntry,
+    thumbnailCache: Map<Int, String>,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    uploadProgress: Float?,
+    isQueued: Boolean,
+    onRequestThumbnail: (Int) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val isVideo = when (entry) {
+        is GalleryEntry.Cloud -> entry.isVideo
+        is GalleryEntry.Local -> entry.isVideo
+    }
+    val isBackedUp = when (entry) {
+        is GalleryEntry.Cloud -> entry.isBackedUp
+        is GalleryEntry.Local -> entry.isBackedUp
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        when (entry) {
+            is GalleryEntry.Cloud -> {
+                val thumbId = entry.item.thumbnailFileId ?: entry.item.fileId
+                val thumbPath = thumbnailCache[thumbId]
+                LaunchedEffect(thumbId) {
+                    if (thumbPath == null) {
+                        onRequestThumbnail(thumbId)
+                    }
+                }
+                if (thumbPath != null) {
+                    if (entry.item.isVideo && entry.item.thumbnailFileId == null) {
+                        val videoThumb by produceState<Bitmap?>(initialValue = null, thumbPath) {
+                            value = withContext(Dispatchers.IO) {
+                                try {
+                                    val retriever = MediaMetadataRetriever()
+                                    retriever.setDataSource(thumbPath)
+                                    val frame = retriever.getFrameAtTime(0)
+                                    retriever.release()
+                                    frame
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        if (videoThumb != null) {
+                            Image(
+                                bitmap = videoThumb!!.asImageBitmap(),
+                                contentDescription = entry.item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        AsyncImage(
+                            model = File(thumbPath),
+                            contentDescription = entry.item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+            is GalleryEntry.Local -> {
+                if (entry.item.isVideo) {
+                    val context = LocalContext.current
+                    val videoThumb by produceState<Bitmap?>(initialValue = null, entry.item.uriString) {
+                        value = withContext(Dispatchers.IO) {
+                            try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    context.contentResolver.loadThumbnail(
+                                        Uri.parse(entry.item.uriString),
+                                        Size(400, 400),
+                                        null
+                                    )
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    MediaStore.Video.Thumbnails.getThumbnail(
+                                        context.contentResolver,
+                                        entry.item.id,
+                                        MediaStore.Video.Thumbnails.MINI_KIND,
+                                        null
+                                    )
+                                }
+                            } catch (_: Exception) {
+                                try {
+                                    val retriever = MediaMetadataRetriever()
+                                    retriever.setDataSource(context, Uri.parse(entry.item.uriString))
+                                    val frame = retriever.getFrameAtTime(0)
+                                    retriever.release()
+                                    frame
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                    }
+                    if (videoThumb != null) {
+                        Image(
+                            bitmap = videoThumb!!.asImageBitmap(),
+                            contentDescription = entry.item.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                } else {
+                    AsyncImage(
+                        model = Uri.parse(entry.item.uriString),
+                        contentDescription = entry.item.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+
+        if (isVideo) {
+            Icon(
+                imageVector = Icons.Default.PlayCircleFilled,
+                contentDescription = "Video",
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(36.dp)
+            )
+        }
+
+        // Backed-up indicator on lower left
+        Surface(
+            color = Color.Black.copy(alpha = 0.55f),
+            shape = CircleShape,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isBackedUp) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                contentDescription = if (isBackedUp) "Backed up" else "Not backed up",
+                tint = if (isBackedUp) Color(0xFF81C784) else Color.White.copy(alpha = 0.8f),
+                modifier = Modifier
+                    .padding(4.dp)
+                    .size(16.dp)
+            )
+        }
+
+        if (uploadProgress != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    progress = { uploadProgress },
+                    modifier = Modifier.size(36.dp),
+                    strokeWidth = 3.dp,
+                    color = Color.White
+                )
+            }
+        } else if (isQueued) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Queued for upload",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+
+        if (uploadProgress != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    progress = { uploadProgress },
+                    modifier = Modifier.size(36.dp),
+                    strokeWidth = 3.dp,
+                    color = Color.White
+                )
+            }
+        } else if (isQueued) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Queued for upload",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+
+        if (isSelectionMode && entry is GalleryEntry.Cloud) {
+            Icon(
+                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "Selected" else "Not selected",
+                tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    autoSyncEnabled: Boolean,
+    onAutoSyncChanged: (Boolean) -> Unit,
+    biometricLockEnabled: Boolean,
+    onBiometricLockChanged: (Boolean) -> Unit,
+    isSyncing: Boolean,
+    syncStatusText: String?,
+    onSyncNow: () -> Unit,
+    userName: String,
+    onLogout: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("Backup & Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto-sync DCIM/Camera", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Automatically back up new photos and videos from DCIM/Camera",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(checked = autoSyncEnabled, onCheckedChange = onAutoSyncChanged)
+        }
+
+        Button(
+            onClick = onSyncNow,
+            enabled = !isSyncing,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (isSyncing) "Syncing..." else "Sync DCIM/Camera Now")
+        }
+        if (!syncStatusText.isNullOrBlank()) {
+            Text(syncStatusText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        HorizontalDivider()
+        Text("Security", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Biometric Lock", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Require fingerprint or device PIN for Locked folder",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(checked = biometricLockEnabled, onCheckedChange = onBiometricLockChanged)
+        }
+
+        HorizontalDivider()
+        Text("Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Signed in as $userName", style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+            Text("Log Out")
+        }
+    }
+}
+
+@Composable
+private fun AboutScreen() {
+    val context = LocalContext.current
+    val versionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Memories",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Version $versionName",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Developer: harbroi",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        HorizontalDivider()
+        Text(
+            text = "Automatically back up and sync photos from DCIM/Camera to Telegram using the Telegram API.",
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Image(
+            painter = painterResource(id = R.drawable.login_banner),
+            contentDescription = "Memories",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+    }
+}
+
+private fun buildTimelineItems(entries: List<GalleryEntry>): List<TimelineGridItem> {
+    val monthFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+    val dayFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+
+    val result = mutableListOf<TimelineGridItem>()
+    var lastMonth: String? = null
+    var lastDay: String? = null
+    var currentDayHeaderIndex = -1
+    val currentDayCloudIds = mutableListOf<Long>()
+
+    fun flushDayHeader() {
+        if (currentDayHeaderIndex >= 0 && lastDay != null) {
+            result[currentDayHeaderIndex] = TimelineGridItem.DayHeader(lastDay!!, currentDayCloudIds.toList())
+        }
+    }
+
+    for (entry in entries) {
+        val millis = when (entry) {
+            is GalleryEntry.Cloud -> entry.dateMillis
+            is GalleryEntry.Local -> entry.dateMillis
+        }
+        val date = Date(millis)
+        val monthStr = monthFormat.format(date)
+        val dayStr = dayFormat.format(date)
+
+        if (monthStr != lastMonth) {
+            flushDayHeader()
+            result.add(TimelineGridItem.MonthHeader(monthStr))
+            lastMonth = monthStr
+            lastDay = null
+            currentDayHeaderIndex = -1
+            currentDayCloudIds.clear()
+        }
+        if (dayStr != lastDay) {
+            flushDayHeader()
+            lastDay = dayStr
+            currentDayCloudIds.clear()
+            currentDayHeaderIndex = result.size
+            result.add(TimelineGridItem.DayHeader(dayStr, emptyList()))
+        }
+        if (entry is GalleryEntry.Cloud) {
+            currentDayCloudIds.add(entry.item.messageId)
+        }
+        result.add(TimelineGridItem.MediaTile(entry))
+    }
+    flushDayHeader()
+    return result
+}

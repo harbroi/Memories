@@ -1,0 +1,514 @@
+package dev.harbroi.memories.ui
+
+import android.content.Intent
+import android.location.Geocoder
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
+import dev.harbroi.memories.telegram.LocalMediaItem
+import dev.harbroi.memories.telegram.TelegramDataSource
+import dev.harbroi.memories.telegram.TelegramFileItem
+import dev.harbroi.memories.telegram.TelegramService
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed interface MediaPreviewTarget {
+    data class Cloud(val item: TelegramFileItem) : MediaPreviewTarget
+    data class Local(val item: LocalMediaItem) : MediaPreviewTarget
+}
+
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MediaViewerScreen(
+    target: MediaPreviewTarget,
+    service: TelegramService,
+    isLocked: Boolean,
+    uploadProgress: Float? = null,
+    onBack: () -> Unit,
+    onToggleLock: () -> Unit,
+    onDelete: () -> Unit,
+    onUploadLocal: ((LocalMediaItem) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val title = when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.name
+        is MediaPreviewTarget.Local -> target.item.displayName
+    }
+    val isVideo = when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.isVideo
+        is MediaPreviewTarget.Local -> target.item.isVideo
+    }
+
+    var showInfoSheet by remember { mutableStateOf(false) }
+    var localImagePath by remember(target) { mutableStateOf<String?>(null) }
+    var isLoadingImage by remember(target) {
+        mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
+    }
+
+    if (target is MediaPreviewTarget.Cloud && target.item.isImage) {
+        LaunchedEffect(target.item.fileId) {
+            isLoadingImage = true
+            localImagePath = service.downloadFileSync(target.item.fileId, priority = 32)
+            isLoadingImage = false
+        }
+    }
+
+    Scaffold(
+        containerColor = Color.Black,
+        topBar = {
+            TopAppBar(
+                modifier = Modifier.statusBarsPadding(),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Black.copy(alpha = 0.6f),
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
+                title = { Text(title, maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        scope.launch {
+                            val shareUri: Uri? = when (target) {
+                                is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
+                                is MediaPreviewTarget.Cloud -> {
+                                    val path = localImagePath ?: service.downloadFileSync(target.item.fileId, priority = 32)
+                                    path?.let {
+                                        FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            File(it)
+                                        )
+                                    }
+                                }
+                            }
+                            if (shareUri != null) {
+                                val mime = when (target) {
+                                    is MediaPreviewTarget.Local -> target.item.mimeType
+                                    is MediaPreviewTarget.Cloud -> target.item.mimeType
+                                }
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = mime
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share"))
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share")
+                    }
+                    IconButton(onClick = { showInfoSheet = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "Media Info")
+                    }
+                    when (target) {
+                        is MediaPreviewTarget.Cloud -> {
+                            IconButton(onClick = onToggleLock) {
+                                Icon(
+                                    imageVector = if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                    contentDescription = if (isLocked) "Unlock" else "Move to Locked"
+                                )
+                            }
+                            IconButton(onClick = onDelete) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                            }
+                        }
+                        is MediaPreviewTarget.Local -> {
+                            if (onUploadLocal != null && uploadProgress == null) {
+                                IconButton(onClick = { onUploadLocal(target.item) }) {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = "Back up now")
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(padding)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var totalDy = 0f
+                        var lastY = down.position.y
+                        var triggered = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val active = event.changes.filter { it.pressed }
+                            if (active.size == 1 && !triggered) {
+                                val currentY = active.first().position.y
+                                totalDy += (currentY - lastY)
+                                lastY = currentY
+                                if (totalDy < -90f) {
+                                    showInfoSheet = true
+                                    triggered = true
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (isVideo) {
+                val player = remember(target) {
+                    ExoPlayer.Builder(context).build().apply {
+                        when (target) {
+                            is MediaPreviewTarget.Cloud -> {
+                                val factory = TelegramDataSource.Factory(service, target.item.fileId, target.item.size)
+                                val mediaSource = ProgressiveMediaSource.Factory(factory)
+                                    .createMediaSource(MediaItem.fromUri(Uri.parse("telegram://${target.item.fileId}")))
+                                setMediaSource(mediaSource)
+                            }
+                            is MediaPreviewTarget.Local -> {
+                                setMediaItem(MediaItem.fromUri(Uri.parse(target.item.uriString)))
+                            }
+                        }
+                        prepare()
+                        playWhenReady = true
+                    }
+                }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                val imageModel: Any? = when (target) {
+                    is MediaPreviewTarget.Cloud -> localImagePath?.let { File(it) }
+                    is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
+                }
+                if (isLoadingImage) {
+                    CircularProgressIndicator(color = Color.White)
+                } else if (imageModel != null) {
+                    var scale by remember { mutableFloatStateOf(1f) }
+                    AsyncImage(
+                        model = imageModel,
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    scale = (scale * zoom).coerceIn(1f, 4f)
+                                }
+                            }
+                            .graphicsLayer(scaleX = scale, scaleY = scale)
+                    )
+                } else {
+                    Text("Unable to load image", color = Color.White)
+                }
+            }
+
+            if (uploadProgress != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        progress = { uploadProgress },
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+
+    if (showInfoSheet) {
+        ModalBottomSheet(onDismissRequest = { showInfoSheet = false }) {
+            MediaInfoSheetContent(target = target, localImagePath = localImagePath)
+        }
+    }
+}
+
+@Composable
+private fun MediaInfoSheetContent(target: MediaPreviewTarget, localImagePath: String?) {
+    val dateFormat = remember { SimpleDateFormat("EEE, MMM d, yyyy 'at' h:mm a", Locale.getDefault()) }
+    val name = when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.name
+        is MediaPreviewTarget.Local -> target.item.displayName
+    }
+    val mimeType = when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.mimeType
+        is MediaPreviewTarget.Local -> target.item.mimeType
+    }
+    val sizeBytes = when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.size
+        is MediaPreviewTarget.Local -> target.item.size
+    }
+    val context = LocalContext.current
+    val exifInfo = remember(localImagePath, target) {
+        try {
+            val exif = when {
+                localImagePath != null -> ExifInterface(localImagePath)
+                target is MediaPreviewTarget.Local -> {
+                    val rawUri = Uri.parse(target.item.uriString)
+                    val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try {
+                            MediaStore.setRequireOriginal(rawUri)
+                        } catch (_: Exception) {
+                            rawUri
+                        }
+                    } else rawUri
+                    context.contentResolver.openInputStream(exifUri)?.use {
+                        ExifInterface(it)
+                    }
+                }
+                else -> null
+            }
+            if (exif != null) {
+                val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                val parsedDate = if (!rawDate.isNullOrBlank()) {
+                    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(rawDate)?.time
+                } else null
+
+                val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                val resolution = if (width > 0 && height > 0) "${width} × ${height}" else null
+
+                val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+                val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+                val camera = listOf(make, model).filter { it.isNotEmpty() }.distinct().joinToString(" ").ifEmpty { null }
+
+                val latLong = FloatArray(2)
+                @Suppress("DEPRECATION")
+                val hasLoc = exif.getLatLong(latLong)
+                val location = if (hasLoc && (latLong[0] != 0f || latLong[1] != 0f)) {
+                    latLong[0].toDouble() to latLong[1].toDouble()
+                } else null
+
+                Triple(parsedDate, resolution to camera, location)
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val dateMillis = exifInfo?.first ?: when (target) {
+        is MediaPreviewTarget.Cloud -> target.item.dateMillis
+        is MediaPreviewTarget.Local -> target.item.dateTakenMillis
+    }
+    val resolution = exifInfo?.second?.first
+    val camera = exifInfo?.second?.second
+    val location = exifInfo?.third
+    val status = when (target) {
+        is MediaPreviewTarget.Cloud -> "Backed up"
+        is MediaPreviewTarget.Local -> if (target.item.isUploaded) "Backed up" else "Local only"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Media Information", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        HorizontalDivider()
+        InfoRow("Name", name)
+        InfoRow("Creation Date", dateFormat.format(Date(dateMillis)))
+        if (target is MediaPreviewTarget.Cloud) {
+            InfoRow("Uploaded Date", dateFormat.format(Date(target.item.uploadedDateMillis)))
+        }
+        if (resolution != null) {
+            InfoRow("Resolution", resolution)
+        }
+        if (camera != null) {
+            InfoRow("Camera", camera)
+        }
+        if (location != null) {
+            val locationName by produceState<String?>(initialValue = null, location) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val addresses = Geocoder(context, Locale.getDefault())
+                            .getFromLocation(location.first, location.second, 1)
+                        val addr = addresses?.firstOrNull()
+                        if (addr != null) {
+                            listOfNotNull(addr.locality, addr.adminArea, addr.countryName)
+                                .distinct()
+                                .joinToString(", ")
+                                .ifBlank { null }
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Location",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = locationName ?: String.format(Locale.US, "%.5f, %.5f", location.first, location.second),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    IconButton(onClick = {
+                        val mapUri = Uri.parse("https://maps.google.com/?q=${location.first},${location.second}")
+                        context.startActivity(Intent(Intent.ACTION_VIEW, mapUri))
+                    }) {
+                        Icon(Icons.Default.LocationOn, contentDescription = "Open in Maps")
+                    }
+                }
+            }
+        }
+        InfoRow("Size", formatFileSize(sizeBytes))
+        InfoRow("MIME Type", mimeType)
+        val isBackedUp = target is MediaPreviewTarget.Cloud ||
+            (target is MediaPreviewTarget.Local && target.item.isUploaded)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Status",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (isBackedUp) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                    contentDescription = if (isBackedUp) "Backed up" else "Not backed up",
+                    tint = if (isBackedUp) Color(0xFF81C784) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "Unknown"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(Locale.getDefault(), "%.2f GB", gb)
+        mb >= 1.0 -> String.format(Locale.getDefault(), "%.2f MB", mb)
+        kb >= 1.0 -> String.format(Locale.getDefault(), "%.1f KB", kb)
+        else -> "$bytes B"
+    }
+}
