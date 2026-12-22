@@ -112,6 +112,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.service.onAppResumed()
+        viewModel.checkAndRefreshIfNewLocalMedia()
     }
 
     private fun requestMediaPermissions() {

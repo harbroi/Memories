@@ -3,17 +3,29 @@ package dev.harbroi.memories.ui
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import dev.harbroi.memories.R
+import dev.harbroi.memories.sync.AutoSyncWorker
+import dev.harbroi.memories.sync.UploadCancelBus
+import dev.harbroi.memories.sync.UploadCancelReceiver
 import dev.harbroi.memories.telegram.AuthStep
 import dev.harbroi.memories.telegram.LocalMediaItem
 import dev.harbroi.memories.telegram.SidebarSection
@@ -33,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class MemoriesViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -102,6 +115,14 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        if (_autoSyncEnabled.value) {
+            scheduleBackgroundSync(true)
+        }
+        viewModelScope.launch {
+            UploadCancelBus.events.collect {
+                cancelUploads()
+            }
+        }
     }
 
     fun selectSection(section: SidebarSection) {
@@ -115,8 +136,28 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     fun setAutoSyncEnabled(enabled: Boolean) {
         _autoSyncEnabled.value = enabled
         prefs.edit().putBoolean("auto_sync_camera", enabled).apply()
+        scheduleBackgroundSync(enabled)
         if (enabled && authStep.value == AuthStep.Ready) {
             syncCameraFolder()
+        }
+    }
+
+    private fun scheduleBackgroundSync(enabled: Boolean) {
+        val workManager = WorkManager.getInstance(getApplication())
+        if (enabled) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = PeriodicWorkRequestBuilder<AutoSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+            workManager.enqueueUniquePeriodicWork(
+                "memories_auto_sync",
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        } else {
+            workManager.cancelUniqueWork("memories_auto_sync")
         }
     }
 
@@ -190,6 +231,24 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun checkAndRefreshIfNewLocalMedia() {
+        if (authStep.value != AuthStep.Ready) return
+        viewModelScope.launch {
+            val items = queryDcimCameraMedia()
+            val currentIds = _localCameraItems.value.map { it.id }.toSet()
+            val hasNew = items.any { it.id !in currentIds }
+            if (hasNew) {
+                val cloudFiles = _allCloudFiles.value
+                _localCameraItems.value = items.map { local ->
+                    local.copy(isUploaded = isAlreadyUploaded(local, cloudFiles))
+                }
+                if (_autoSyncEnabled.value) {
+                    syncCameraFolder()
+                }
+            }
+        }
+    }
+
     private fun isAlreadyUploaded(
         local: LocalMediaItem,
         cloudFiles: List<TelegramFileItem>
@@ -216,7 +275,8 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             MediaStore.Files.FileColumns.DATE_TAKEN,
             MediaStore.Files.FileColumns.DATE_ADDED,
             MediaStore.Files.FileColumns.MIME_TYPE,
-            MediaStore.Files.FileColumns.MEDIA_TYPE
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Video.VideoColumns.DURATION
         )
 
         val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -242,6 +302,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
                 val typeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val durationCol = cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -253,6 +314,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     val mime = cursor.getString(mimeCol) ?: "image/jpeg"
                     val mediaType = cursor.getInt(typeCol)
                     val isVideo = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                    val durationMillis = if (isVideo && durationCol >= 0 && !cursor.isNull(durationCol)) {
+                        cursor.getLong(durationCol)
+                    } else 0L
                     val contentUri = if (isVideo) {
                         ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                     } else {
@@ -266,7 +330,8 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                             size = size,
                             dateTakenMillis = dateTaken,
                             mimeType = mime,
-                            isVideo = isVideo
+                            isVideo = isVideo,
+                            durationMillis = durationMillis
                         )
                     )
                 }
@@ -296,7 +361,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                         it.displayName.lowercase() !in deletedNames
                 }
                 if (pending.isEmpty()) {
-                    _syncStatusText.value = "All eligible DCIM/Camera media backed up"
+                    _syncStatusText.value = "All backed up"
                     _localCameraItems.value = localItems.map {
                         it.copy(isUploaded = isAlreadyUploaded(it, cloudFiles))
                     }
@@ -380,6 +445,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         uploadsCancelled = false
         manualUploadJob = viewModelScope.launch {
             var successCount = 0
+            var skippedExistingCount = 0
             for ((index, job) in newJobs.withIndex()) {
                 val fileSize = resolveFileSize(Uri.parse(job.uriString))
                 if (fileSize >= TelegramService.MAX_FILE_SIZE_REGULAR) {
@@ -396,6 +462,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     cloud.name.equals(job.fileName, ignoreCase = true)
                 }
                 if (alreadyExists) {
+                    skippedExistingCount++
                     _uploadJobs.update { list ->
                         list.map {
                             if (it.id == job.id) {
@@ -417,11 +484,13 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 _queuedFileNames.update { it - job.fileName.lowercase() }
                 _uploadProgressByName.update { it + (job.fileName.lowercase() to 0f) }
                 try {
+                    val createdAt = resolveCreatedAtMillis(Uri.parse(job.uriString))
+                        ?: _localCameraItems.value.find { it.uriString == job.uriString }?.dateTakenMillis
                     service.uploadFile(
                         uri = Uri.parse(job.uriString),
                         fileName = job.fileName,
                         folderPath = job.folderPath,
-                        createdAtMillis = resolveCreatedAtMillis(Uri.parse(job.uriString))
+                        createdAtMillis = createdAt
                     ) { progress ->
                         _uploadProgressByName.update { it + (job.fileName.lowercase() to progress) }
                         _uploadJobs.update { list ->
@@ -438,6 +507,8 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     _uploadJobs.update { list ->
                         list.map { if (it.id == job.id) it.copy(state = UploadState.DONE, progress = 1f) else it }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     _uploadJobs.update { list ->
                         list.map {
@@ -450,10 +521,18 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     _uploadProgressByName.update { it - job.fileName.lowercase() }
                 }
             }
-            showUploadCompleteNotification(
-                title = "Upload complete",
-                text = "Uploaded $successCount of ${newJobs.size} item(s)"
-            )
+            if (uploadsCancelled) return@launch
+            if (successCount == 0 && skippedExistingCount > 0) {
+                showUploadCompleteNotification(
+                    title = "Already backed up",
+                    text = "$skippedExistingCount item(s) already in Telegram"
+                )
+            } else {
+                showUploadCompleteNotification(
+                    title = "Upload complete",
+                    text = "Uploaded $successCount of ${newJobs.size} item(s)"
+                )
+            }
             refreshAll()
         }
     }
@@ -498,6 +577,66 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to delete"
             }
+        }
+    }
+
+    fun downloadFiles(items: List<TelegramFileItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            var savedCount = 0
+            withContext(Dispatchers.IO) {
+                val resolver = getApplication<Application>().contentResolver
+                for (item in items) {
+                    try {
+                        val localPath = service.downloadFileSync(item.fileId, priority = 32) ?: continue
+                        val sourceFile = File(localPath)
+                        if (!sourceFile.exists()) continue
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val collection = if (item.isVideo) {
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            } else {
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            }
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
+                                put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
+                                if (item.dateMillis > 0L) {
+                                    put(MediaStore.MediaColumns.DATE_TAKEN, item.dateMillis)
+                                }
+                                put(
+                                    MediaStore.MediaColumns.RELATIVE_PATH,
+                                    "${Environment.DIRECTORY_PICTURES}/Memories"
+                                )
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val destUri = resolver.insert(collection, values) ?: continue
+                            resolver.openOutputStream(destUri)?.use { out ->
+                                sourceFile.inputStream().use { input ->
+                                    input.copyTo(out)
+                                }
+                            }
+                            values.clear()
+                            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            resolver.update(destUri, values, null, null)
+                            savedCount++
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val picturesDir = Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_PICTURES
+                            )
+                            val memoriesDir = File(picturesDir, "Memories").apply { mkdirs() }
+                            val destFile = File(memoriesDir, item.name)
+                            sourceFile.copyTo(destFile, overwrite = true)
+                            savedCount++
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            showDownloadCompleteNotification(
+                "Saved $savedCount of ${items.size} item(s) to Pictures/Memories"
+            )
         }
     }
 
@@ -548,8 +687,15 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
 
     private fun resolveCreatedAtMillis(uri: Uri): Long? {
         val resolver = getApplication<Application>().contentResolver
+        val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                MediaStore.setRequireOriginal(uri)
+            } catch (_: Exception) {
+                uri
+            }
+        } else uri
         try {
-            resolver.openInputStream(uri)?.use { input ->
+            resolver.openInputStream(exifUri)?.use { input ->
                 val exif = ExifInterface(input)
                 val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                     ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
@@ -562,7 +708,11 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         } catch (_: Exception) {
         }
 
-        val cols = arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED)
+        val cols = arrayOf(
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_ADDED,
+            android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
         try {
             resolver.query(uri, cols, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -576,6 +726,11 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                         val added = cursor.getLong(addedIdx) * 1000L
                         if (added > 0L) return added
                     }
+                    val modIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+                        val mod = cursor.getLong(modIdx)
+                        if (mod > 0L) return mod
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -585,27 +740,40 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
 
     private fun ensureNotificationChannel(): NotificationManager {
         val manager = getApplication<Application>().getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                "memories_uploads",
-                "Media Uploads",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            manager.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            "memories_uploads",
+            "Media Uploads",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        manager.createNotificationChannel(channel)
         return manager
     }
 
     private fun showUploadProgressNotification(title: String, text: String, progress: Int, max: Int) {
         if (uploadsCancelled) return
         val manager = ensureNotificationChannel()
+        val cancelIntent = Intent(getApplication(), UploadCancelReceiver::class.java)
+        val cancelPendingIntent = PendingIntent.getBroadcast(
+            getApplication(),
+            1001,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = NotificationCompat.Builder(getApplication(), "memories_uploads")
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(max, progress, false)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification,
+                    "Cancel",
+                    cancelPendingIntent
+                ).build()
+            )
             .build()
         manager.notify(1001, notification)
     }
@@ -613,7 +781,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private fun showUploadCompleteNotification(title: String, text: String) {
         val manager = ensureNotificationChannel()
         val notification = NotificationCompat.Builder(getApplication(), "memories_uploads")
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(false)
@@ -621,6 +789,38 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             .setProgress(0, 0, false)
             .build()
         manager.notify(1001, notification)
+    }
+
+    private fun showDownloadCompleteNotification(text: String) {
+        val manager = ensureNotificationChannel()
+        val folderUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3APictures%2FMemories")
+        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(folderUri, "vnd.android.document/directory")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            getApplication(),
+            1002,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(getApplication(), "memories_uploads")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Download complete")
+            .setContentText(text)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setProgress(0, 0, false)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification,
+                    "Open Folder",
+                    openPendingIntent
+                ).build()
+            )
+            .build()
+        manager.notify(1002, notification)
     }
 
     fun sendPhoneNumber(phone: String) = viewModelScope.launch { service.sendPhoneNumber(phone) }

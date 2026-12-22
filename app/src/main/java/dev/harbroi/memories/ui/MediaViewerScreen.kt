@@ -3,6 +3,7 @@ package dev.harbroi.memories.ui
 import android.content.Intent
 import android.location.Geocoder
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -28,11 +29,13 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -96,9 +100,11 @@ fun MediaViewerScreen(
     service: TelegramService,
     isLocked: Boolean,
     uploadProgress: Float? = null,
+    localFallbackUri: String? = null,
     onBack: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
+    onDownload: (() -> Unit)? = null,
     onUploadLocal: ((LocalMediaItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -113,6 +119,7 @@ fun MediaViewerScreen(
     }
 
     var showInfoSheet by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var localImagePath by remember(target) { mutableStateOf<String?>(null) }
     var isLoadingImage by remember(target) {
         mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
@@ -180,13 +187,18 @@ fun MediaViewerScreen(
                     }
                     when (target) {
                         is MediaPreviewTarget.Cloud -> {
+                            if (onDownload != null) {
+                                IconButton(onClick = onDownload) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download")
+                                }
+                            }
                             IconButton(onClick = onToggleLock) {
                                 Icon(
                                     imageVector = if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
                                     contentDescription = if (isLocked) "Unlock" else "Move to Locked"
                                 )
                             }
-                            IconButton(onClick = onDelete) {
+                            IconButton(onClick = { showDeleteConfirm = true }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete")
                             }
                         }
@@ -251,12 +263,22 @@ fun MediaViewerScreen(
                 DisposableEffect(player) {
                     onDispose { player.release() }
                 }
+                LaunchedEffect(uploadProgress, player) {
+                    if (uploadProgress != null) {
+                        player.pause()
+                    } else {
+                        player.play()
+                    }
+                }
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             this.player = player
                             useController = true
                         }
+                    },
+                    update = { view ->
+                        view.player = player
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -303,15 +325,44 @@ fun MediaViewerScreen(
         }
     }
 
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete media?") },
+            text = { Text("This will permanently delete \"$title\" from Telegram.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDelete()
+                }) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showInfoSheet) {
         ModalBottomSheet(onDismissRequest = { showInfoSheet = false }) {
-            MediaInfoSheetContent(target = target, localImagePath = localImagePath)
+            MediaInfoSheetContent(
+                target = target,
+                localImagePath = localImagePath,
+                localFallbackUri = localFallbackUri
+            )
         }
     }
 }
 
 @Composable
-private fun MediaInfoSheetContent(target: MediaPreviewTarget, localImagePath: String?) {
+private fun MediaInfoSheetContent(
+    target: MediaPreviewTarget,
+    localImagePath: String?,
+    localFallbackUri: String? = null
+) {
     val dateFormat = remember { SimpleDateFormat("EEE, MMM d, yyyy 'at' h:mm a", Locale.getDefault()) }
     val name = when (target) {
         is MediaPreviewTarget.Cloud -> target.item.name
@@ -326,50 +377,83 @@ private fun MediaInfoSheetContent(target: MediaPreviewTarget, localImagePath: St
         is MediaPreviewTarget.Local -> target.item.size
     }
     val context = LocalContext.current
-    val exifInfo = remember(localImagePath, target) {
+    val exifInfo = remember(localImagePath, localFallbackUri, target) {
         try {
-            val exif = when {
-                localImagePath != null -> ExifInterface(localImagePath)
-                target is MediaPreviewTarget.Local -> {
-                    val rawUri = Uri.parse(target.item.uriString)
-                    val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        try {
-                            MediaStore.setRequireOriginal(rawUri)
-                        } catch (_: Exception) {
-                            rawUri
-                        }
-                    } else rawUri
-                    context.contentResolver.openInputStream(exifUri)?.use {
-                        ExifInterface(it)
+            if (target is MediaPreviewTarget.Local && target.item.isVideo ||
+                target is MediaPreviewTarget.Cloud && target.item.isVideo
+            ) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    val uriStr = (target as? MediaPreviewTarget.Local)?.item?.uriString ?: localFallbackUri
+                    if (localImagePath != null) {
+                        retriever.setDataSource(localImagePath)
+                    } else if (uriStr != null) {
+                        val rawUri = Uri.parse(uriStr)
+                        val videoUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                MediaStore.setRequireOriginal(rawUri)
+                            } catch (_: Exception) {
+                                rawUri
+                            }
+                        } else rawUri
+                        retriever.setDataSource(context, videoUri)
+                    }
+                    val locStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+                    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val resolution = if (w > 0 && h > 0) "${w} × ${h}" else null
+                    val location = parseIso6709Location(locStr)
+                    Triple(null, resolution to null, location)
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
                     }
                 }
-                else -> null
+            } else {
+                val exif = when {
+                    localImagePath != null -> ExifInterface(localImagePath)
+                    target is MediaPreviewTarget.Local -> {
+                        val rawUri = Uri.parse(target.item.uriString)
+                        val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                MediaStore.setRequireOriginal(rawUri)
+                            } catch (_: Exception) {
+                                rawUri
+                            }
+                        } else rawUri
+                        context.contentResolver.openInputStream(exifUri)?.use {
+                            ExifInterface(it)
+                        }
+                    }
+                    else -> null
+                }
+                if (exif != null) {
+                    val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                        ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                        ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                    val parsedDate = if (!rawDate.isNullOrBlank()) {
+                        SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(rawDate)?.time
+                    } else null
+
+                    val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                    val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                    val resolution = if (width > 0 && height > 0) "${width} × ${height}" else null
+
+                    val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+                    val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+                    val camera = listOf(make, model).filter { it.isNotEmpty() }.distinct().joinToString(" ").ifEmpty { null }
+
+                    val latLong = FloatArray(2)
+                    @Suppress("DEPRECATION")
+                    val hasLoc = exif.getLatLong(latLong)
+                    val location = if (hasLoc && (latLong[0] != 0f || latLong[1] != 0f)) {
+                        latLong[0].toDouble() to latLong[1].toDouble()
+                    } else null
+
+                    Triple(parsedDate, resolution to camera, location)
+                } else null
             }
-            if (exif != null) {
-                val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                val parsedDate = if (!rawDate.isNullOrBlank()) {
-                    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(rawDate)?.time
-                } else null
-
-                val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
-                val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
-                val resolution = if (width > 0 && height > 0) "${width} × ${height}" else null
-
-                val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
-                val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
-                val camera = listOf(make, model).filter { it.isNotEmpty() }.distinct().joinToString(" ").ifEmpty { null }
-
-                val latLong = FloatArray(2)
-                @Suppress("DEPRECATION")
-                val hasLoc = exif.getLatLong(latLong)
-                val location = if (hasLoc && (latLong[0] != 0f || latLong[1] != 0f)) {
-                    latLong[0].toDouble() to latLong[1].toDouble()
-                } else null
-
-                Triple(parsedDate, resolution to camera, location)
-            } else null
         } catch (_: Exception) {
             null
         }
@@ -511,4 +595,13 @@ private fun formatFileSize(bytes: Long): String {
         kb >= 1.0 -> String.format(Locale.getDefault(), "%.1f KB", kb)
         else -> "$bytes B"
     }
+}
+
+private fun parseIso6709Location(raw: String?): Pair<Double, Double>? {
+    if (raw.isNullOrBlank()) return null
+    val match = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""").find(raw) ?: return null
+    val lat = match.groupValues[1].toDoubleOrNull() ?: return null
+    val lng = match.groupValues[2].toDoubleOrNull() ?: return null
+    if (lat == 0.0 && lng == 0.0) return null
+    return lat to lng
 }

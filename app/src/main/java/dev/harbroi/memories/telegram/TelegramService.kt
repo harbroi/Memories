@@ -470,7 +470,8 @@ class TelegramService private constructor(private val context: Context) {
                                 mimeType = video.mimeType ?: "video/mp4",
                                 thumbnailFileId = video.thumbnail?.file?.id,
                                 isPhoto = false,
-                                uploadedDateMillis = uploadedMillis
+                                uploadedDateMillis = uploadedMillis,
+                                durationSeconds = video.duration
                             )
                         )
                     }
@@ -502,7 +503,14 @@ class TelegramService private constructor(private val context: Context) {
         val uploadFile = File(uploadDir, safeName)
         var sentToTdlib = false
         try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val sourceUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    android.provider.MediaStore.setRequireOriginal(uri)
+                } catch (_: Exception) {
+                    uri
+                }
+            } else uri
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(uploadFile).use { output ->
                     input.copyTo(output)
                 }
@@ -533,30 +541,41 @@ class TelegramService private constructor(private val context: Context) {
             sentToTdlib = true
 
             val docFileId = (msg.content as? TdApi.MessageDocument)?.document?.document?.id
-            if (docFileId != null) {
-                var done = false
-                val unregister = observeFile(docFileId) { file ->
-                    val total = (if (file.size > 0L) file.size else file.expectedSize).coerceAtLeast(1L)
-                    val uploaded = file.remote.uploadedSize
-                    onProgress((uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                    if (file.remote.isUploadingCompleted) {
-                        done = true
+            try {
+                if (docFileId != null) {
+                    var done = false
+                    val unregister = observeFile(docFileId) { file ->
+                        val total = (if (file.size > 0L) file.size else file.expectedSize).coerceAtLeast(1L)
+                        val uploaded = file.remote.uploadedSize
+                        onProgress((uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        if (file.remote.isUploadingCompleted) {
+                            done = true
+                        }
+                    }
+                    try {
+                        while (!done) {
+                            val f = send(TdApi.GetFile(docFileId))
+                            if (f.remote.isUploadingCompleted) break
+                            val total = (if (f.size > 0L) f.size else f.expectedSize).coerceAtLeast(1L)
+                            onProgress((f.remote.uploadedSize.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            delay(200)
+                        }
+                    } finally {
+                        unregister()
                     }
                 }
-                try {
-                    while (!done) {
-                        val f = send(TdApi.GetFile(docFileId))
-                        if (f.remote.isUploadingCompleted) break
-                        val total = (if (f.size > 0L) f.size else f.expectedSize).coerceAtLeast(1L)
-                        onProgress((f.remote.uploadedSize.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                        delay(200)
+                delay(400)
+                onProgress(1f)
+            } catch (e: CancellationException) {
+                scope.launch {
+                    try {
+                        send(TdApi.DeleteMessages(chatId, longArrayOf(msg.id), true))
+                    } catch (_: Exception) {
                     }
-                } finally {
-                    unregister()
                 }
+                uploadDir.deleteRecursively()
+                throw e
             }
-            delay(400)
-            onProgress(1f)
         } finally {
             if (!sentToTdlib) {
                 uploadDir.deleteRecursively()
