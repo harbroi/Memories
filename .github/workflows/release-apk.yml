@@ -51,8 +51,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "1.0")
-          TAG_NAME="v${VERSION_NAME}-pr${PR_NUMBER}"
-          APK_NAME="Memories-${TAG_NAME}.apk"
+          BASE_TAG="v${VERSION_NAME}"
+          if git rev-parse "$BASE_TAG" >/dev/null 2>&1; then
+            TAG_NAME="${BASE_TAG}-pr${PR_NUMBER}"
+          else
+            TAG_NAME="${BASE_TAG}"
+          fi
+          APK_NAME="Memories_v${VERSION_NAME}.apk"
 
           cp app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
 
