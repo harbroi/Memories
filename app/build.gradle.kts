@@ -13,12 +13,20 @@ android {
         applicationId = "dev.harbroi.memories"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.14"
+        versionCode = 3
+        versionName = "1.15"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ciKeystore = rootProject.file("ci-debug.keystore")
+            if (ciKeystore.exists()) {
+                storeFile = ciKeystore
+            }
+        }
+    }
     buildTypes {
         release {
             optimization {
