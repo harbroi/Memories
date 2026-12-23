@@ -49,7 +49,6 @@ class TelegramService private constructor(private val context: Context) {
         private const val HBACKUP_TAG = "#HBackup"
 
         const val MAX_FILE_SIZE_REGULAR = 2000L * 1024 * 1024
-        const val MAX_FILE_SIZE_PREMIUM = 4000L * 1024 * 1024
 
         fun normalizeFolderPath(path: String?): String {
             if (path.isNullOrBlank()) return "/"
@@ -266,6 +265,12 @@ class TelegramService private constructor(private val context: Context) {
                 _authError.value = null
                 _authStep.value = AuthStep.Ready
                 loadUserProfile()
+                scope.launch {
+                    try {
+                        send(TdApi.SetAccountTtl(TdApi.AccountTtl(540)))
+                    } catch (_: Exception) {
+                    }
+                }
             }
             is TdApi.AuthorizationStateClosed -> {
                 _authError.value = null

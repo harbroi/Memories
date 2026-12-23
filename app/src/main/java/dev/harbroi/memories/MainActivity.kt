@@ -2,9 +2,7 @@ package dev.harbroi.memories
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -27,6 +25,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import dev.harbroi.memories.telegram.AuthStep
 import dev.harbroi.memories.ui.LoginScreen
@@ -135,11 +135,11 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun requestBatteryOptimizationExemptionIfNeeded() {
-        val prefs = getSharedPreferences("memories_prefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("memories_prefs", MODE_PRIVATE)
         if (prefs.getBoolean("asked_battery_opt", false)) return
-        prefs.edit().putBoolean("asked_battery_opt", true).apply()
+        prefs.edit { putBoolean("asked_battery_opt", true) }
 
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
         if (!pm.isIgnoringBatteryOptimizations(packageName)) {
             showBatteryOptDialog = true
         }
@@ -149,7 +149,7 @@ class MainActivity : FragmentActivity() {
     private fun openBatteryOptimizationSettings() {
         try {
             val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
+                data = "package:$packageName".toUri()
             }
             startActivity(intent)
         } catch (_: Exception) {

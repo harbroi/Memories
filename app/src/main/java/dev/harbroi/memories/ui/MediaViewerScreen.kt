@@ -1,18 +1,23 @@
 package dev.harbroi.memories.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.location.Geocoder
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.LruCache
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +26,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudDone
@@ -34,9 +47,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,8 +76,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -120,6 +146,8 @@ fun MediaViewerScreen(
 
     var showInfoSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLockConfirm by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
     var localImagePath by remember(target) { mutableStateOf<String?>(null) }
     var isLoadingImage by remember(target) {
         mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
@@ -151,61 +179,99 @@ fun MediaViewerScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            val shareUri: Uri? = when (target) {
-                                is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
-                                is MediaPreviewTarget.Cloud -> {
-                                    val path = localImagePath ?: service.downloadFileSync(target.item.fileId, priority = 32)
-                                    path?.let {
-                                        FileProvider.getUriForFile(
-                                            context,
-                                            "${context.packageName}.fileprovider",
-                                            File(it)
-                                        )
+                    IconButton(onClick = { showOptionsMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                    }
+                    DropdownMenu(
+                        expanded = showOptionsMenu,
+                        onDismissRequest = { showOptionsMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                showOptionsMenu = false
+                                scope.launch {
+                                    val shareUri: Uri? = when (target) {
+                                        is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
+                                        is MediaPreviewTarget.Cloud -> {
+                                            val path = localImagePath ?: service.downloadFileSync(target.item.fileId, priority = 32)
+                                            path?.let {
+                                                FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    File(it)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (shareUri != null) {
+                                        val mime = when (target) {
+                                            is MediaPreviewTarget.Local -> target.item.mimeType
+                                            is MediaPreviewTarget.Cloud -> target.item.mimeType
+                                        }
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = mime
+                                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share"))
                                     }
                                 }
                             }
-                            if (shareUri != null) {
-                                val mime = when (target) {
-                                    is MediaPreviewTarget.Local -> target.item.mimeType
-                                    is MediaPreviewTarget.Cloud -> target.item.mimeType
-                                }
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = mime
-                                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share"))
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Media Info") },
+                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                            onClick = {
+                                showOptionsMenu = false
+                                showInfoSheet = true
                             }
-                        }
-                    }) {
-                        Icon(Icons.Default.Share, contentDescription = "Share")
-                    }
-                    IconButton(onClick = { showInfoSheet = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Media Info")
-                    }
-                    when (target) {
-                        is MediaPreviewTarget.Cloud -> {
-                            if (onDownload != null) {
-                                IconButton(onClick = onDownload) {
-                                    Icon(Icons.Default.Download, contentDescription = "Download")
+                        )
+                        when (target) {
+                            is MediaPreviewTarget.Cloud -> {
+                                if (onDownload != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Download") },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onDownload()
+                                        }
+                                    )
                                 }
-                            }
-                            IconButton(onClick = onToggleLock) {
-                                Icon(
-                                    imageVector = if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                    contentDescription = if (isLocked) "Unlock" else "Move to Locked"
+                                DropdownMenuItem(
+                                    text = { Text(if (isLocked) "Unlock" else "Move to Locked") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        showLockConfirm = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete") },
+                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        showDeleteConfirm = true
+                                    }
                                 )
                             }
-                            IconButton(onClick = { showDeleteConfirm = true }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete")
-                            }
-                        }
-                        is MediaPreviewTarget.Local -> {
-                            if (onUploadLocal != null && uploadProgress == null) {
-                                IconButton(onClick = { onUploadLocal(target.item) }) {
-                                    Icon(Icons.Default.CloudUpload, contentDescription = "Back up now")
+                            is MediaPreviewTarget.Local -> {
+                                if (onUploadLocal != null && uploadProgress == null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Back up now") },
+                                        leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onUploadLocal(target.item)
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -346,6 +412,32 @@ fun MediaViewerScreen(
         )
     }
 
+    if (showLockConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLockConfirm = false },
+            title = { Text(if (isLocked) "Unlock media?" else "Move to Locked?") },
+            text = {
+                Text(
+                    if (isLocked) "\"$title\" will be moved back to Photos."
+                    else "\"$title\" will be hidden from Photos and moved to Locked."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLockConfirm = false
+                    onToggleLock()
+                }) {
+                    Text(if (isLocked) "Unlock" else "Move")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLockConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showInfoSheet) {
         ModalBottomSheet(onDismissRequest = { showInfoSheet = false }) {
             MediaInfoSheetContent(
@@ -473,6 +565,7 @@ private fun MediaInfoSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -508,6 +601,10 @@ private fun MediaInfoSheetContent(
                     }
                 }
             }
+            val openInMaps = {
+                val mapUri = Uri.parse("https://maps.google.com/?q=${location.first},${location.second}")
+                context.startActivity(Intent(Intent.ACTION_VIEW, mapUri))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -524,14 +621,16 @@ private fun MediaInfoSheetContent(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
-                    IconButton(onClick = {
-                        val mapUri = Uri.parse("https://maps.google.com/?q=${location.first},${location.second}")
-                        context.startActivity(Intent(Intent.ACTION_VIEW, mapUri))
-                    }) {
+                    IconButton(onClick = openInMaps) {
                         Icon(Icons.Default.LocationOn, contentDescription = "Open in Maps")
                     }
                 }
             }
+            LocationMiniMap(
+                latitude = location.first,
+                longitude = location.second,
+                onClick = openInMaps
+            )
         }
         InfoRow("Size", formatFileSize(sizeBytes))
         InfoRow("MIME Type", mimeType)
@@ -604,4 +703,150 @@ private fun parseIso6709Location(raw: String?): Pair<Double, Double>? {
     val lng = match.groupValues[2].toDoubleOrNull() ?: return null
     if (lat == 0.0 && lng == 0.0) return null
     return lat to lng
+}
+
+private val miniMapCache = LruCache<String, Bitmap>(16)
+
+@Composable
+private fun LocationMiniMap(
+    latitude: Double,
+    longitude: Double,
+    onClick: () -> Unit
+) {
+    val cacheKey = remember(latitude, longitude) {
+        String.format(Locale.US, "%.4f,%.4f", latitude, longitude)
+    }
+    var isLoading by remember(cacheKey) { mutableStateOf(miniMapCache.get(cacheKey) == null) }
+    val mapBitmap by produceState<Bitmap?>(initialValue = miniMapCache.get(cacheKey), cacheKey) {
+        val cached = miniMapCache.get(cacheKey)
+        if (cached != null) {
+            value = cached
+            isLoading = false
+            return@produceState
+        }
+        isLoading = true
+        val loaded = withContext(Dispatchers.IO) {
+            fetchOsmMiniMapBitmap(latitude, longitude)
+        }
+        if (loaded != null) {
+            miniMapCache.put(cacheKey, loaded)
+        }
+        value = loaded
+        isLoading = false
+    }
+
+    if (!isLoading && mapBitmap == null) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(150.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (mapBitmap != null) {
+            Image(
+                bitmap = mapBitmap!!.asImageBitmap(),
+                contentDescription = "Capture location map",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Icon(
+                imageVector = Icons.Default.LocationOn,
+                contentDescription = null,
+                tint = Color(0xFFE53935),
+                modifier = Modifier
+                    .size(34.dp)
+                    .offset(y = (-14).dp)
+            )
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
+private suspend fun fetchOsmMiniMapBitmap(
+    latitude: Double,
+    longitude: Double,
+    zoom: Int = 15,
+    widthPx: Int = 640,
+    heightPx: Int = 320
+): Bitmap? = coroutineScope {
+    try {
+        val clampedLat = latitude.coerceIn(-85.0511, 85.0511)
+        val nInt = 1 shl zoom
+        val n = nInt.toDouble()
+        val xExact = (longitude + 180.0) / 360.0 * n
+        val latRad = Math.toRadians(clampedLat)
+        val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+
+        val centerTileX = floor(xExact).toInt()
+        val centerTileY = floor(yExact).toInt()
+        val offsetX = ((xExact - centerTileX) * 256.0).toFloat()
+        val offsetY = ((yExact - centerTileY) * 256.0).toFloat()
+
+        val halfW = widthPx / 2f
+        val halfH = heightPx / 2f
+
+        val tileRequests = mutableListOf<Triple<Int, Int, Pair<Float, Float>>>()
+        for (dx in -2..2) {
+            for (dy in -1..1) {
+                val left = halfW - offsetX + dx * 256f
+                val top = halfH - offsetY + dy * 256f
+                if (left < widthPx && left + 256f > 0f && top < heightPx && top + 256f > 0f) {
+                    val tx = ((centerTileX + dx) % nInt + nInt) % nInt
+                    val ty = centerTileY + dy
+                    if (ty in 0 until nInt) {
+                        tileRequests.add(Triple(tx, ty, left to top))
+                    }
+                }
+            }
+        }
+
+        val tiles = tileRequests.map { (tx, ty, pos) ->
+            async(Dispatchers.IO) {
+                val bmp = downloadOsmTile(zoom, tx, ty)
+                bmp to pos
+            }
+        }.awaitAll()
+
+        if (tiles.all { it.first == null }) return@coroutineScope null
+
+        val output = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawColor(0xFFEAEAEA.toInt())
+        for ((tileBmp, pos) in tiles) {
+            if (tileBmp != null) {
+                canvas.drawBitmap(tileBmp, pos.first, pos.second, null)
+                tileBmp.recycle()
+            }
+        }
+        output
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun downloadOsmTile(zoom: Int, x: Int, y: Int): Bitmap? {
+    var conn: HttpURLConnection? = null
+    return try {
+        val url = URL("https://tile.openstreetmap.org/$zoom/$x/$y.png")
+        conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("User-Agent", "MemoriesAndroid/1.0 (https://github.com/harbroi/Memories)")
+            doInput = true
+        }
+        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+        } else {
+            null
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        conn?.disconnect()
+    }
 }

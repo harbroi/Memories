@@ -77,9 +77,6 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _autoSyncEnabled = MutableStateFlow(prefs.getBoolean("auto_sync_camera", false))
     val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
 
-    private val _biometricLockEnabled = MutableStateFlow(prefs.getBoolean("biometric_lock", false))
-    val biometricLockEnabled: StateFlow<Boolean> = _biometricLockEnabled.asStateFlow()
-
     private val _gridColumns = MutableStateFlow(prefs.getInt("grid_columns", 2).coerceIn(2, 4))
     val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
 
@@ -161,19 +158,10 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setBiometricLockEnabled(enabled: Boolean) {
-        _biometricLockEnabled.value = enabled
-        prefs.edit().putBoolean("biometric_lock", enabled).apply()
-    }
-
     fun setGridColumns(columns: Int) {
         val clamped = columns.coerceIn(2, 4)
         _gridColumns.value = clamped
         prefs.edit().putInt("grid_columns", clamped).apply()
-    }
-
-    fun clearError() {
-        _errorMessage.value = null
     }
 
     fun cancelUploads() {
@@ -586,9 +574,27 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             var savedCount = 0
             withContext(Dispatchers.IO) {
                 val resolver = getApplication<Application>().contentResolver
-                for (item in items) {
+                for ((index, item) in items.withIndex()) {
                     try {
-                        val localPath = service.downloadFileSync(item.fileId, priority = 32) ?: continue
+                        showDownloadProgressNotification(
+                            title = "Downloading ${index + 1}/${items.size}",
+                            text = item.name,
+                            progress = 0
+                        )
+                        val localPath = service.downloadFileSync(
+                            fileId = item.fileId,
+                            priority = 32,
+                            onProgress = { downloaded, total ->
+                                val pct = ((downloaded.toFloat() / total.coerceAtLeast(1L).toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                showDownloadProgressNotification(
+                                    title = "Downloading ${index + 1}/${items.size}",
+                                    text = item.name,
+                                    progress = pct
+                                )
+                            }
+                        ) ?: continue
                         val sourceFile = File(localPath)
                         if (!sourceFile.exists()) continue
 
@@ -749,7 +755,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         return manager
     }
 
-    private fun showUploadProgressNotification(title: String, text: String, progress: Int, max: Int) {
+    private fun showUploadProgressNotification(title: String, text: String, progress: Int, max: Int = 100) {
         if (uploadsCancelled) return
         val manager = ensureNotificationChannel()
         val cancelIntent = Intent(getApplication(), UploadCancelReceiver::class.java)
@@ -789,6 +795,19 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             .setProgress(0, 0, false)
             .build()
         manager.notify(1001, notification)
+    }
+
+    private fun showDownloadProgressNotification(title: String, text: String, progress: Int) {
+        val manager = ensureNotificationChannel()
+        val notification = NotificationCompat.Builder(getApplication(), "memories_uploads")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progress, false)
+            .build()
+        manager.notify(1002, notification)
     }
 
     private fun showDownloadCompleteNotification(text: String) {

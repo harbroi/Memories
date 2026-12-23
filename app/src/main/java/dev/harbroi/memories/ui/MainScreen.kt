@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
@@ -61,7 +63,6 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
@@ -170,7 +171,6 @@ fun MainScreen(
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncStatusText by viewModel.syncStatusText.collectAsState()
     val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
-    val biometricLockEnabled by viewModel.biometricLockEnabled.collectAsState()
     val isLockedUnlocked by viewModel.isLockedFolderUnlocked.collectAsState()
     val thumbnailCache by viewModel.thumbnailCache.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
@@ -186,6 +186,7 @@ fun MainScreen(
     var viewingTarget by remember { mutableStateOf<MediaPreviewTarget?>(null) }
     var selectedMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showLockConfirmDialog by remember { mutableStateOf(false) }
 
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -200,69 +201,12 @@ fun MainScreen(
         }
     }
 
-    if (viewingTarget != null) {
-        BackHandler { viewingTarget = null }
-        val rawTarget = viewingTarget!!
-        val target = if (rawTarget is MediaPreviewTarget.Local) {
-            val cloudMatch = allCloudFiles.find {
-                it.name.equals(rawTarget.item.displayName, ignoreCase = true)
-            }
-            if (cloudMatch != null) {
-                MediaPreviewTarget.Cloud(cloudMatch)
-            } else {
-                val isBackedUpNow = localCameraItems.find { it.id == rawTarget.item.id }?.isUploaded == true
-                MediaPreviewTarget.Local(rawTarget.item.copy(isUploaded = isBackedUpNow))
-            }
-        } else {
-            rawTarget
-        }
-        val cloudItem = (target as? MediaPreviewTarget.Cloud)?.item
-        val localUploadProgress = if (target is MediaPreviewTarget.Local) {
-            uploadProgressByName[target.item.displayName.lowercase()]
-        } else null
-        val localFallbackUri = if (target is MediaPreviewTarget.Cloud) {
-            localCameraItems.find { it.displayName.equals(target.item.name, ignoreCase = true) }?.uriString
-        } else null
-        MediaViewerScreen(
-            target = target,
-            service = viewModel.service,
-            isLocked = cloudItem?.folderPath == TelegramService.LOCKED_FOLDER_PATH,
-            uploadProgress = localUploadProgress,
-            localFallbackUri = localFallbackUri,
-            onBack = { viewingTarget = null },
-            onToggleLock = {
-                if (cloudItem != null) {
-                    if (cloudItem.folderPath == TelegramService.LOCKED_FOLDER_PATH) {
-                        viewModel.removeFromLocked(listOf(cloudItem))
-                    } else {
-                        viewModel.moveToLocked(listOf(cloudItem))
-                    }
-                }
-                viewingTarget = null
-            },
-            onDelete = {
-                if (cloudItem != null) {
-                    viewModel.deleteFiles(listOf(cloudItem))
-                }
-                viewingTarget = null
-            },
-            onDownload = {
-                if (cloudItem != null) {
-                    viewModel.downloadFiles(listOf(cloudItem))
-                }
-            },
-            onUploadLocal = { local ->
-                viewModel.uploadUris(listOf(Uri.parse(local.uriString)), "/")
-            }
-        )
-        return
-    }
-
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
-    ModalNavigationDrawer(
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet {
@@ -331,6 +275,44 @@ fun MainScreen(
             )
         }
 
+        if (showLockConfirmDialog) {
+            val isUnlocking = selectedSection == SidebarSection.LOCKED
+            AlertDialog(
+                onDismissRequest = { showLockConfirmDialog = false },
+                title = {
+                    Text(
+                        if (isUnlocking) "Unlock ${selectedMessageIds.size} item(s)?"
+                        else "Move ${selectedMessageIds.size} item(s) to Locked?"
+                    )
+                },
+                text = {
+                    Text(
+                        if (isUnlocking) "These items will be moved back to Photos."
+                        else "These items will be hidden from Photos and moved to Locked."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val selectedItems = allCloudFiles.filter { it.messageId in selectedMessageIds }
+                        if (isUnlocking) {
+                            viewModel.removeFromLocked(selectedItems)
+                        } else {
+                            viewModel.moveToLocked(selectedItems)
+                        }
+                        selectedMessageIds = emptySet()
+                        showLockConfirmDialog = false
+                    }) {
+                        Text(if (isUnlocking) "Unlock" else "Move")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLockConfirmDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
         Scaffold(
             topBar = {
                 if (isSelectionMode) {
@@ -360,6 +342,20 @@ fun MainScreen(
                                 }
                             }) {
                                 Icon(Icons.Default.SelectAll, contentDescription = "Select All")
+                            }
+                            IconButton(onClick = { showLockConfirmDialog = true }) {
+                                Icon(
+                                    imageVector = if (selectedSection == SidebarSection.LOCKED) {
+                                        Icons.Default.LockOpen
+                                    } else {
+                                        Icons.Default.Lock
+                                    },
+                                    contentDescription = if (selectedSection == SidebarSection.LOCKED) {
+                                        "Unlock selected"
+                                    } else {
+                                        "Move to Locked"
+                                    }
+                                )
                             }
                             IconButton(onClick = {
                                 val toDownload = allCloudFiles.filter { it.messageId in selectedMessageIds }
@@ -451,6 +447,32 @@ fun MainScreen(
             ) {
                 if (isSyncing || isLoading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (!autoSyncEnabled && selectedSection == SidebarSection.PHOTOS) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.selectSection(SidebarSection.SETTINGS) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Auto-sync is off. Tap to enable in Settings",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
                 if (!syncStatusText.isNullOrBlank() && selectedSection == SidebarSection.PHOTOS) {
                     Text(
@@ -589,6 +611,11 @@ fun MainScreen(
                     }
 
                     SidebarSection.LOCKED -> {
+                        LaunchedEffect(selectedSection, isLockedUnlocked) {
+                            if (!isLockedUnlocked) {
+                                onRequestBiometricUnlock()
+                            }
+                        }
                         if (!isLockedUnlocked) {
                             BiometricLockScreen(
                                 onUnlockClick = onRequestBiometricUnlock
@@ -640,8 +667,6 @@ fun MainScreen(
                         SettingsScreen(
                             autoSyncEnabled = autoSyncEnabled,
                             onAutoSyncChanged = { viewModel.setAutoSyncEnabled(it) },
-                            biometricLockEnabled = biometricLockEnabled,
-                            onBiometricLockChanged = { viewModel.setBiometricLockEnabled(it) },
                             isSyncing = isSyncing,
                             syncStatusText = syncStatusText,
                             onSyncNow = { viewModel.syncCameraFolder(ignoreDeleted = true) },
@@ -655,6 +680,64 @@ fun MainScreen(
                     }
                 }
             }
+        }
+    }
+
+        if (viewingTarget != null) {
+            BackHandler { viewingTarget = null }
+            val rawTarget = viewingTarget!!
+            val target = if (rawTarget is MediaPreviewTarget.Local) {
+                val cloudMatch = allCloudFiles.find {
+                    it.name.equals(rawTarget.item.displayName, ignoreCase = true)
+                }
+                if (cloudMatch != null) {
+                    MediaPreviewTarget.Cloud(cloudMatch)
+                } else {
+                    val isBackedUpNow = localCameraItems.find { it.id == rawTarget.item.id }?.isUploaded == true
+                    MediaPreviewTarget.Local(rawTarget.item.copy(isUploaded = isBackedUpNow))
+                }
+            } else {
+                rawTarget
+            }
+            val cloudItem = (target as? MediaPreviewTarget.Cloud)?.item
+            val localUploadProgress = if (target is MediaPreviewTarget.Local) {
+                uploadProgressByName[target.item.displayName.lowercase()]
+            } else null
+            val localFallbackUri = if (target is MediaPreviewTarget.Cloud) {
+                localCameraItems.find { it.displayName.equals(target.item.name, ignoreCase = true) }?.uriString
+            } else null
+            MediaViewerScreen(
+                target = target,
+                service = viewModel.service,
+                isLocked = cloudItem?.folderPath == TelegramService.LOCKED_FOLDER_PATH,
+                uploadProgress = localUploadProgress,
+                localFallbackUri = localFallbackUri,
+                onBack = { viewingTarget = null },
+                onToggleLock = {
+                    if (cloudItem != null) {
+                        if (cloudItem.folderPath == TelegramService.LOCKED_FOLDER_PATH) {
+                            viewModel.removeFromLocked(listOf(cloudItem))
+                        } else {
+                            viewModel.moveToLocked(listOf(cloudItem))
+                        }
+                    }
+                    viewingTarget = null
+                },
+                onDelete = {
+                    if (cloudItem != null) {
+                        viewModel.deleteFiles(listOf(cloudItem))
+                    }
+                    viewingTarget = null
+                },
+                onDownload = {
+                    if (cloudItem != null) {
+                        viewModel.downloadFiles(listOf(cloudItem))
+                    }
+                },
+                onUploadLocal = { local ->
+                    viewModel.uploadUris(listOf(Uri.parse(local.uriString)), "/")
+                }
+            )
         }
     }
 }
@@ -916,8 +999,12 @@ private fun GooglePhotosTimelineGrid(
             var dragFraction by remember { mutableFloatStateOf(0f) }
             var lastHapticMonth by remember { mutableStateOf<String?>(null) }
 
-            val visibleFraction = (gridState.firstVisibleItemIndex.toFloat() /
-                (timelineItems.size - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+            val visibleFraction by remember(timelineItems.size) {
+                derivedStateOf {
+                    (gridState.firstVisibleItemIndex.toFloat() /
+                        (timelineItems.size - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                }
+            }
             val activeFraction = if (isDraggingScrollbar) dragFraction else visibleFraction
             val thumbHeightPx = with(density) { 48.dp.toPx() }
             val maxOffsetPx = (containerHeightPx - thumbHeightPx).coerceAtLeast(1f)
@@ -1302,8 +1389,6 @@ private fun MediaLargeTile(
 private fun SettingsScreen(
     autoSyncEnabled: Boolean,
     onAutoSyncChanged: (Boolean) -> Unit,
-    biometricLockEnabled: Boolean,
-    onBiometricLockChanged: (Boolean) -> Unit,
     isSyncing: Boolean,
     syncStatusText: String?,
     onSyncNow: () -> Unit,
@@ -1343,25 +1428,6 @@ private fun SettingsScreen(
         }
         if (!syncStatusText.isNullOrBlank()) {
             Text(syncStatusText, style = MaterialTheme.typography.bodySmall)
-        }
-
-        HorizontalDivider()
-        Text("Security", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Biometric Lock", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Require fingerprint or device PIN for Locked folder",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(checked = biometricLockEnabled, onCheckedChange = onBiometricLockChanged)
         }
 
         HorizontalDivider()
