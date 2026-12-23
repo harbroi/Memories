@@ -98,6 +98,15 @@ fun LoginScreen(
                     else -> KeyboardType.Text
                 }
 
+                if (authStep == AuthStep.Code) {
+                    Text(
+                        text = "A verification code has been sent to your Telegram account.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
