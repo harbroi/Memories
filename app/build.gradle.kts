@@ -13,8 +13,8 @@ android {
         applicationId = "dev.harbroi.memories"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.15"
+        versionCode = 4
+        versionName = "1.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

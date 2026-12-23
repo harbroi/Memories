@@ -116,6 +116,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _updateStatusMessage = MutableStateFlow<String?>(null)
     val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
 
+    private val _locationByName = MutableStateFlow<Map<String, String>>(emptyMap())
+    val locationByName: StateFlow<Map<String, String>> = _locationByName.asStateFlow()
+
     private val _thumbnailCache = MutableStateFlow<Map<Int, String>>(emptyMap())
     val thumbnailCache: StateFlow<Map<Int, String>> = _thumbnailCache.asStateFlow()
 
@@ -125,6 +128,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val loadingThumbnails = mutableSetOf<Int>()
     private var syncJob: Job? = null
     private var manualUploadJob: Job? = null
+    private var locationIndexJob: Job? = null
     @Volatile
     private var uploadsCancelled = false
 
@@ -1025,6 +1029,72 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             if (r < c) return false
         }
         return false
+    }
+
+    fun indexLocationsForSearch() {
+        if (locationIndexJob?.isActive == true) return
+        locationIndexJob = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val geocoder = android.location.Geocoder(app, java.util.Locale.getDefault())
+            val items = _localCameraItems.value
+            for (item in items) {
+                val key = item.displayName.lowercase()
+                if (_locationByName.value.containsKey(key)) continue
+                try {
+                    val rawUri = Uri.parse(item.uriString)
+                    val targetUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try {
+                            MediaStore.setRequireOriginal(rawUri)
+                        } catch (_: Exception) {
+                            rawUri
+                        }
+                    } else rawUri
+                    val latLng: Pair<Double, Double>? = if (item.isVideo) {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(app, targetUri)
+                            val loc = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION)
+                            val m = loc?.let { Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""").find(it) }
+                            if (m != null) {
+                                val lat = m.groupValues[1].toDoubleOrNull()
+                                val lng = m.groupValues[2].toDoubleOrNull()
+                                if (lat != null && lng != null && (lat != 0.0 || lng != 0.0)) lat to lng else null
+                            } else null
+                        } finally {
+                            try {
+                                retriever.release()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } else {
+                        app.contentResolver.openInputStream(targetUri)?.use { input ->
+                            val exif = ExifInterface(input)
+                            val arr = FloatArray(2)
+                            @Suppress("DEPRECATION")
+                            if (exif.getLatLong(arr) && (arr[0] != 0f || arr[1] != 0f)) {
+                                arr[0].toDouble() to arr[1].toDouble()
+                            } else null
+                        }
+                    }
+                    if (latLng != null) {
+                        @Suppress("DEPRECATION")
+                        val addr = geocoder.getFromLocation(latLng.first, latLng.second, 1)?.firstOrNull()
+                        if (addr != null) {
+                            val label = listOfNotNull(
+                                addr.locality,
+                                addr.subAdminArea,
+                                addr.adminArea,
+                                addr.countryName
+                            ).distinct().joinToString(", ")
+                            if (label.isNotBlank()) {
+                                _locationByName.update { it + (key to label) }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     fun sendPhoneNumber(phone: String) = viewModelScope.launch { service.sendPhoneNumber(phone) }

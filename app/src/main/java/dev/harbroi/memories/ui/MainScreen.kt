@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -59,19 +60,24 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,6 +88,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
@@ -89,6 +96,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -189,10 +197,16 @@ fun MainScreen(
             it.state == dev.harbroi.memories.telegram.UploadState.QUEUED
     }
 
+    val locationByName by viewModel.locationByName.collectAsState()
+
     var viewingTarget by remember { mutableStateOf<MediaPreviewTarget?>(null) }
     var selectedMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLockConfirmDialog by remember { mutableStateOf(false) }
+    var showPhotosMoreMenu by remember { mutableStateOf(false) }
+    var showLocationSearch by remember { mutableStateOf(false) }
+    var locationSearchQuery by remember { mutableStateOf("") }
+    var showJumpToDateDialog by remember { mutableStateOf(false) }
 
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -466,6 +480,35 @@ fun MainScreen(
                                         Icon(Icons.Default.Backup, contentDescription = "Backup DCIM/Camera")
                                     }
                                 }
+                                IconButton(onClick = { showPhotosMoreMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                                }
+                                DropdownMenu(
+                                    expanded = showPhotosMoreMenu,
+                                    onDismissRequest = { showPhotosMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Search by Location") },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                        onClick = {
+                                            showPhotosMoreMenu = false
+                                            showLocationSearch = !showLocationSearch
+                                            if (showLocationSearch) {
+                                                viewModel.indexLocationsForSearch()
+                                            } else {
+                                                locationSearchQuery = ""
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Jump to Date") },
+                                        leadingIcon = { Icon(Icons.Default.DateRange, contentDescription = null) },
+                                        onClick = {
+                                            showPhotosMoreMenu = false
+                                            showJumpToDateDialog = true
+                                        }
+                                    )
+                                }
                             }
                         }
                     )
@@ -508,6 +551,26 @@ fun MainScreen(
             ) {
                 if (isSyncing || isLoading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (showLocationSearch && selectedSection == SidebarSection.PHOTOS) {
+                    OutlinedTextField(
+                        value = locationSearchQuery,
+                        onValueChange = { locationSearchQuery = it },
+                        placeholder = { Text("Search location (e.g. makati, *city*)") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                locationSearchQuery = ""
+                                showLocationSearch = false
+                            }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close search")
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
                 if (!autoSyncEnabled && selectedSection == SidebarSection.PHOTOS) {
                     Surface(
@@ -554,10 +617,56 @@ fun MainScreen(
                             .filter { !allCloudNames.contains(it.displayName.lowercase()) }
                             .map { GalleryEntry.Local(it) }
 
-                        val combined = (cloudEntries + localOnlyEntries).sortedByDescending {
+                        val combinedAll = (cloudEntries + localOnlyEntries).sortedByDescending {
                             when (it) {
                                 is GalleryEntry.Cloud -> it.dateMillis
                                 is GalleryEntry.Local -> it.dateMillis
+                            }
+                        }
+                        val combined = if (locationSearchQuery.isBlank()) {
+                            combinedAll
+                        } else {
+                            combinedAll.filter { entry ->
+                                val name = when (entry) {
+                                    is GalleryEntry.Cloud -> entry.item.name.lowercase()
+                                    is GalleryEntry.Local -> entry.item.displayName.lowercase()
+                                }
+                                val loc = locationByName[name] ?: return@filter false
+                                matchesWildcard(loc, locationSearchQuery)
+                            }
+                        }
+                        if (showJumpToDateDialog) {
+                            val datePickerState = rememberDatePickerState()
+                            DatePickerDialog(
+                                onDismissRequest = { showJumpToDateDialog = false },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        val selectedMillis = datePickerState.selectedDateMillis
+                                        showJumpToDateDialog = false
+                                        if (selectedMillis != null && combined.isNotEmpty()) {
+                                            val endOfDay = selectedMillis + 86_399_999L
+                                            val timeline = buildTimelineItems(combined)
+                                            val targetIdx = timeline.indexOfFirst { item ->
+                                                item is TimelineGridItem.MediaTile && when (val e = item.entry) {
+                                                    is GalleryEntry.Cloud -> e.dateMillis <= endOfDay
+                                                    is GalleryEntry.Local -> e.dateMillis <= endOfDay
+                                                }
+                                            }.let { if (it >= 0) it else timeline.lastIndex }
+                                            scope.launch {
+                                                gridState.animateScrollToItem(targetIdx.coerceAtLeast(0))
+                                            }
+                                        }
+                                    }) {
+                                        Text("Jump")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showJumpToDateDialog = false }) {
+                                        Text("Cancel")
+                                    }
+                                }
+                            ) {
+                                DatePicker(state = datePickerState)
                             }
                         }
                         val localUriByName = remember(localCameraItems) {
@@ -1716,4 +1825,24 @@ private fun formatReleaseNotes(raw: String): String {
         }
         .joinToString("\n")
         .trim()
+}
+
+private fun matchesWildcard(text: String, query: String): Boolean {
+    val q = query.trim()
+    if (q.isEmpty()) return true
+    if (!q.contains('*') && !q.contains('?')) {
+        return text.contains(q, ignoreCase = true)
+    }
+    val regexPattern = buildString {
+        append(".*")
+        for (ch in q) {
+            when (ch) {
+                '*' -> append(".*")
+                '?' -> append('.')
+                else -> append(Regex.escape(ch.toString()))
+            }
+        }
+        append(".*")
+    }
+    return Regex(regexPattern, RegexOption.IGNORE_CASE).matches(text)
 }
