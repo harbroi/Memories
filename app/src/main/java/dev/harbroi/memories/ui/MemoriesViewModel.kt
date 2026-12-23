@@ -217,10 +217,16 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             _isLoading.value = true
             try {
                 val data = service.loadSavedMessagesData()
-                _allCloudFiles.value = data.files
+                val deduped = data.files
                     .filter { it.isImage || it.isVideo }
                     .sortedByDescending { it.dateMillis }
                     .distinctBy { it.name.lowercase() }
+                _allCloudFiles.value = deduped
+                if (deduped.isNotEmpty()) {
+                    val known = prefs.getStringSet("uploaded_media_names", emptySet()).orEmpty().toMutableSet()
+                    deduped.forEach { known.add(it.name.lowercase()) }
+                    prefs.edit().putStringSet("uploaded_media_names", known).apply()
+                }
                 scanLocalCameraMedia()
                 if (_autoSyncEnabled.value) {
                     syncCameraFolder()
@@ -266,9 +272,11 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         local: LocalMediaItem,
         cloudFiles: List<TelegramFileItem>
     ): Boolean {
-        return cloudFiles.any { cloud ->
-            cloud.name.equals(local.displayName, ignoreCase = true)
-        }
+        val uploadedNames = prefs.getStringSet("uploaded_media_names", emptySet()).orEmpty()
+        return local.displayName.lowercase() in uploadedNames ||
+            cloudFiles.any { cloud ->
+                cloud.name.equals(local.displayName, ignoreCase = true)
+            }
     }
 
     private suspend fun queryDcimCameraMedia(): List<LocalMediaItem> = withContext(Dispatchers.IO) {
@@ -414,6 +422,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                         _localCameraItems.update { list ->
                             list.map { if (it.id == item.id) it.copy(isUploaded = true) else it }
                         }
+                        val known = prefs.getStringSet("uploaded_media_names", emptySet()).orEmpty().toMutableSet()
+                        known.add(item.displayName.lowercase())
+                        prefs.edit().putStringSet("uploaded_media_names", known).apply()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -555,7 +566,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, TelegramService.LOCKED_FOLDER_PATH)
+                    service.moveFileToFolder(item.messageId, TelegramService.LOCKED_FOLDER_PATH, item.dateMillis)
                 }
                 refreshAll()
             } catch (e: Exception) {
@@ -569,7 +580,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, "/")
+                    service.moveFileToFolder(item.messageId, "/", item.dateMillis)
                 }
                 refreshAll()
             } catch (e: Exception) {

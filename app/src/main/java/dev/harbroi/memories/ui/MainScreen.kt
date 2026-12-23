@@ -768,6 +768,43 @@ fun MainScreen(
             val localFallbackUri = if (target is MediaPreviewTarget.Cloud) {
                 localCameraItems.find { it.displayName.equals(target.item.name, ignoreCase = true) }?.uriString
             } else null
+            val currentPreviewList: List<MediaPreviewTarget> = when (selectedSection) {
+                SidebarSection.PHOTOS -> {
+                    val cloudEntries = allCloudFiles
+                        .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                        .map { GalleryEntry.Cloud(it) }
+                    val allCloudNames = allCloudFiles.map { it.name.lowercase() }.toSet()
+                    val localOnlyEntries = localCameraItems
+                        .filter { !allCloudNames.contains(it.displayName.lowercase()) }
+                        .map { GalleryEntry.Local(it) }
+                    (cloudEntries + localOnlyEntries).sortedByDescending {
+                        when (it) {
+                            is GalleryEntry.Cloud -> it.dateMillis
+                            is GalleryEntry.Local -> it.dateMillis
+                        }
+                    }.map {
+                        when (it) {
+                            is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(it.item)
+                            is GalleryEntry.Local -> MediaPreviewTarget.Local(it.item)
+                        }
+                    }
+                }
+                SidebarSection.LOCKED -> {
+                    allCloudFiles
+                        .filter { it.folderPath == TelegramService.LOCKED_FOLDER_PATH }
+                        .map { MediaPreviewTarget.Cloud(it) }
+                }
+                else -> emptyList()
+            }
+            val currentIdx = currentPreviewList.indexOfFirst {
+                when {
+                    it is MediaPreviewTarget.Cloud && target is MediaPreviewTarget.Cloud ->
+                        it.item.messageId == target.item.messageId
+                    it is MediaPreviewTarget.Local && target is MediaPreviewTarget.Local ->
+                        it.item.id == target.item.id
+                    else -> false
+                }
+            }
             MediaViewerScreen(
                 target = target,
                 service = viewModel.service,
@@ -798,7 +835,13 @@ fun MainScreen(
                 },
                 onUploadLocal = { local ->
                     viewModel.uploadUris(listOf(Uri.parse(local.uriString)), "/")
-                }
+                },
+                onPrevious = if (currentIdx > 0) {
+                    { viewingTarget = currentPreviewList[currentIdx - 1] }
+                } else null,
+                onNext = if (currentIdx in 0 until currentPreviewList.lastIndex) {
+                    { viewingTarget = currentPreviewList[currentIdx + 1] }
+                } else null
             )
         }
     }

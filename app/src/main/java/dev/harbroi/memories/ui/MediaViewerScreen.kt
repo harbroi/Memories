@@ -131,7 +131,9 @@ fun MediaViewerScreen(
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
     onDownload: (() -> Unit)? = null,
-    onUploadLocal: ((LocalMediaItem) -> Unit)? = null
+    onUploadLocal: ((LocalMediaItem) -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -148,6 +150,7 @@ fun MediaViewerScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showLockConfirm by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var dragOffsetX by remember(target) { mutableFloatStateOf(0f) }
     var localImagePath by remember(target) { mutableStateOf<String?>(null) }
     var isLoadingImage by remember(target) {
         mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
@@ -285,27 +288,46 @@ fun MediaViewerScreen(
                 .fillMaxSize()
                 .background(Color.Black)
                 .padding(padding)
-                .pointerInput(Unit) {
+                .pointerInput(target, onPrevious, onNext) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var totalDx = 0f
                         var totalDy = 0f
+                        var lastX = down.position.x
                         var lastY = down.position.y
                         var triggered = false
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val active = event.changes.filter { it.pressed }
                             if (active.size == 1 && !triggered) {
+                                val currentX = active.first().position.x
                                 val currentY = active.first().position.y
+                                totalDx += (currentX - lastX)
                                 totalDy += (currentY - lastY)
+                                lastX = currentX
                                 lastY = currentY
-                                if (totalDy < -90f) {
+                                if (totalDy < -90f && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
+                                    dragOffsetX = 0f
                                     showInfoSheet = true
                                     triggered = true
+                                } else if (kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
+                                    dragOffsetX = totalDx
+                                    if (totalDx < -140f && onNext != null) {
+                                        dragOffsetX = 0f
+                                        onNext.invoke()
+                                        triggered = true
+                                    } else if (totalDx > 140f && onPrevious != null) {
+                                        dragOffsetX = 0f
+                                        onPrevious.invoke()
+                                        triggered = true
+                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        dragOffsetX = 0f
                     }
-                },
+                }
+                .graphicsLayer { translationX = dragOffsetX },
             contentAlignment = Alignment.Center
         ) {
             if (isVideo) {
@@ -356,7 +378,7 @@ fun MediaViewerScreen(
                 if (isLoadingImage) {
                     CircularProgressIndicator(color = Color.White)
                 } else if (imageModel != null) {
-                    var scale by remember { mutableFloatStateOf(1f) }
+                    var scale by remember(target) { mutableFloatStateOf(1f) }
                     AsyncImage(
                         model = imageModel,
                         contentDescription = title,

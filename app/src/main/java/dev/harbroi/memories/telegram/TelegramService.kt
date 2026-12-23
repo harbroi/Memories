@@ -650,10 +650,19 @@ class TelegramService private constructor(private val context: Context) {
         }
     }
 
-    suspend fun moveFileToFolder(messageId: Long, targetFolderPath: String) = withContext(Dispatchers.IO) {
+    suspend fun moveFileToFolder(
+        messageId: Long,
+        targetFolderPath: String,
+        createdAtMillis: Long? = null
+    ) = withContext(Dispatchers.IO) {
         val chatId = ensureSavedMessagesChatId()
         val norm = normalizeFolderPath(targetFolderPath)
-        val caption = "$FOLDER_PREFIX$norm\n$HBACKUP_TAG"
+        val captionLines = mutableListOf("$FOLDER_PREFIX$norm")
+        if (createdAtMillis != null && createdAtMillis > 0L) {
+            captionLines.add("$CREATED_AT_PREFIX$createdAtMillis")
+        }
+        captionLines.add(HBACKUP_TAG)
+        val caption = captionLines.joinToString("\n")
         send(
             TdApi.EditMessageCaption(
                 chatId,
