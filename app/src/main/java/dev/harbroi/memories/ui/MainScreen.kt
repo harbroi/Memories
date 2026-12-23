@@ -178,6 +178,10 @@ fun MainScreen(
     val uploadJobs by viewModel.uploadJobs.collectAsState()
     val uploadProgressByName by viewModel.uploadProgressByName.collectAsState()
     val queuedFileNames by viewModel.queuedFileNames.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+    val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsState()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
     val hasActiveUploads = isSyncing || uploadJobs.any {
         it.state == dev.harbroi.memories.telegram.UploadState.ACTIVE ||
             it.state == dev.harbroi.memories.telegram.UploadState.QUEUED
@@ -308,6 +312,55 @@ fun MainScreen(
                 dismissButton = {
                     TextButton(onClick = { showLockConfirmDialog = false }) {
                         Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (availableUpdate != null) {
+            val update = availableUpdate!!
+            AlertDialog(
+                onDismissRequest = {
+                    if (updateDownloadProgress == null) {
+                        viewModel.dismissUpdateDialog()
+                    }
+                },
+                title = { Text("Update Available (v${update.versionName})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (update.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = update.releaseNotes.take(400),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else {
+                            Text("A new version of Memories is available.")
+                        }
+                        if (updateDownloadProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { updateDownloadProgress!! },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "Downloading ${(updateDownloadProgress!! * 100).toInt()}%...",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = updateDownloadProgress == null,
+                        onClick = { viewModel.downloadAndInstallUpdate(update) }
+                    ) {
+                        Text(if (updateDownloadProgress != null) "Downloading..." else "Download & Install")
+                    }
+                },
+                dismissButton = {
+                    if (updateDownloadProgress == null) {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("Later")
+                        }
                     }
                 }
             )
@@ -676,7 +729,11 @@ fun MainScreen(
                     }
 
                     SidebarSection.ABOUT -> {
-                        AboutScreen()
+                        AboutScreen(
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateStatusMessage = updateStatusMessage,
+                            onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
+                        )
                     }
                 }
             }
@@ -1440,7 +1497,11 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun AboutScreen() {
+private fun AboutScreen(
+    isCheckingUpdate: Boolean,
+    updateStatusMessage: String?,
+    onCheckForUpdates: () -> Unit
+) {
     val context = LocalContext.current
     val versionName = remember {
         try {
@@ -1481,6 +1542,29 @@ private fun AboutScreen() {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Button(
+            onClick = onCheckForUpdates,
+            enabled = !isCheckingUpdate,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isCheckingUpdate) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Checking...")
+            } else {
+                Text("Check for Updates")
+            }
+        }
+        if (!updateStatusMessage.isNullOrBlank()) {
+            Text(
+                text = updateStatusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Image(
             painter = painterResource(id = R.drawable.login_banner),

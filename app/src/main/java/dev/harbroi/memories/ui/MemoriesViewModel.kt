@@ -22,6 +22,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.core.content.FileProvider
 import dev.harbroi.memories.R
 import dev.harbroi.memories.sync.AutoSyncWorker
 import dev.harbroi.memories.sync.UploadCancelBus
@@ -43,9 +44,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+data class AppUpdateInfo(
+    val versionName: String,
+    val releaseNotes: String,
+    val apkUrl: String,
+    val apkName: String
+)
 
 class MemoriesViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -92,6 +104,18 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _queuedFileNames = MutableStateFlow<Set<String>>(emptySet())
     val queuedFileNames: StateFlow<Set<String>> = _queuedFileNames.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow<Float?>(null)
+    val updateDownloadProgress: StateFlow<Float?> = _updateDownloadProgress.asStateFlow()
+
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
+
     private val _thumbnailCache = MutableStateFlow<Map<Int, String>>(emptyMap())
     val thumbnailCache: StateFlow<Map<Int, String>> = _thumbnailCache.asStateFlow()
 
@@ -120,6 +144,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 cancelUploads()
             }
         }
+        checkForUpdates(manual = false)
     }
 
     fun selectSection(section: SidebarSection) {
@@ -840,6 +865,142 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             )
             .build()
         manager.notify(1002, notification)
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
+    }
+
+    fun checkForUpdates(manual: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            if (manual) {
+                _updateStatusMessage.value = null
+            }
+            try {
+                val update = withContext(Dispatchers.IO) { fetchLatestReleaseUpdate() }
+                if (update != null) {
+                    _availableUpdate.value = update
+                } else if (manual) {
+                    _updateStatusMessage.value = "You are on the latest version"
+                }
+            } catch (_: Exception) {
+                if (manual) {
+                    _updateStatusMessage.value = "Unable to check for updates"
+                }
+            } finally {
+                _isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(update: AppUpdateInfo) {
+        if (_updateDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _updateDownloadProgress.value = 0f
+            try {
+                val apkFile = withContext(Dispatchers.IO) {
+                    val dest = File(getApplication<Application>().cacheDir, update.apkName)
+                    val conn = (URL(update.apkUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 15000
+                        instanceFollowRedirects = true
+                    }
+                    try {
+                        val total = conn.contentLengthLong.coerceAtLeast(1L)
+                        conn.inputStream.use { input ->
+                            FileOutputStream(dest).use { output ->
+                                val buf = ByteArray(8192)
+                                var downloaded = 0L
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    output.write(buf, 0, read)
+                                    downloaded += read
+                                    _updateDownloadProgress.value = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                }
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                    dest
+                }
+                _availableUpdate.value = null
+                val app = getApplication<Application>()
+                val apkUri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apkFile)
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(installIntent)
+            } catch (_: Exception) {
+                _updateStatusMessage.value = "Failed to download update"
+            } finally {
+                _updateDownloadProgress.value = null
+            }
+        }
+    }
+
+    private fun fetchLatestReleaseUpdate(): AppUpdateInfo? {
+        val conn = (URL("https://api.github.com/repos/harbroi/Memories/releases/latest").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "MemoriesAndroid/1.0")
+        }
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val tagName = json.optString("tag_name").removePrefix("v").trim()
+            if (tagName.isEmpty()) return null
+
+            val app = getApplication<Application>()
+            val currentVersion = try {
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0"
+            } catch (_: Exception) {
+                "1.0"
+            }
+            if (!isNewerVersion(tagName, currentVersion)) return null
+
+            val assets = json.optJSONArray("assets") ?: return null
+            var apkUrl: String? = null
+            var apkName = "Memories_v$tagName.apk"
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.optString("name")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = asset.optString("browser_download_url")
+                    apkName = name
+                    break
+                }
+            }
+            if (apkUrl.isNullOrBlank()) return null
+
+            AppUpdateInfo(
+                versionName = tagName,
+                releaseNotes = json.optString("body"),
+                apkUrl = apkUrl,
+                apkName = apkName
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun isNewerVersion(remote: String, current: String): Boolean {
+        val rParts = remote.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val cParts = current.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val r = rParts.getOrElse(i) { 0 }
+            val c = cParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
     }
 
     fun sendPhoneNumber(phone: String) = viewModelScope.launch { service.sendPhoneNumber(phone) }
