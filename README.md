@@ -6,9 +6,11 @@
 
 ## Features
 
-- **Google Photos–Style Timeline**: Default Large Icons grid (pinch to switch between Large, Medium, and Small icons) grouped by **Month** and **Day**, sorted by original EXIF creation date with the latest media on top.
-- **Auto-Sync (`DCIM/Camera`)**: Automatically detects and backs up new photos and videos from `DCIM/Camera`, skipping already-uploaded files, 2 GB+ files, and items deleted in the app.
-- **Backup & Queue Indicators**: Each tile displays a lower-left backed-up (`CloudDone`) or local-only (`CloudOff`) icon, plus a queued (`Schedule`) or circular progress indicator during uploads, with live status bar notifications and upload cancellation.
+- **Google Photos–Style Timeline**: Large Icons default grid (pinch to switch between Large, Medium, and Small icons) grouped by **Month** and **Day**, sorted by original EXIF creation date with the latest media on top, plus day-level location subtitles and a draggable **Month/Year scrollbar** with haptic feedback.
+- **Auto-Sync (`DCIM/Camera`)**: Automatically detects and backs up new photos and videos in the foreground and every 15 minutes in the background via `WorkManager`, skipping already-uploaded files, `2 GB+` files, and items deleted in the app.
+- **Live Upload & Download Notifications**: Status bar progress notifications with **Cancel** support for uploads, and **Open Folder** support for downloads saved to `Pictures/Memories` with full EXIF metadata preserved.
+- **Multi-Select Batch Actions**: Long-press any cloud item to select multiple items (or **Select All** / per-day checkboxes) for batch **Download**, **Move to Locked** / **Unlock**, or **Delete** with confirmation dialogs.
 - **Memories**: Surfaces throwback photos from the same 3-day window last year.
-- **Locked Folder**: Biometric/device-credential protected space for private photos and videos, hidden from the main Photos timeline.
-- **Media Preview & EXIF Info**: Pinch-to-zoom image viewer, Media3 ExoPlayer video streaming, native Android Share, and a swipe-up Media Information sheet showing Creation Date, Uploaded Date, Resolution, Camera, Location (with Google Maps link), Size, MIME Type, and Backup Status.
+- **Locked Folder**: Automatically triggers biometric/device-credential authentication when opened, keeping private photos and videos hidden from the main Photos timeline.
+- **Media Preview & EXIF Info**: Pinch-to-zoom image viewer, Media3 ExoPlayer video streaming, **3-dots** options menu (Share, Media Info, Download, Lock/Unlock, Delete, Back up now), and a swipe-up **Media Information** sheet with Creation Date, Uploaded Date, Resolution, Camera, Location name, an interactive **OpenStreetMap** mini-map, Size, MIME Type, and Backup Status.
+- **Account Keep-Alive**: Automatically sets Telegram's account inactivity TTL to **18 months** and maintains `online = true` on startup.
