@@ -127,7 +127,7 @@ fun LoginScreen(
                 if (!authError.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = authError,
+                        text = formatAuthError(authError),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -173,4 +173,18 @@ fun LoginScreen(
             }
         }
     }
+}
+
+private fun formatAuthError(raw: String): String {
+    val match = Regex("""retry after (\d+)""", RegexOption.IGNORE_CASE).find(raw) ?: return raw
+    val totalSeconds = match.groupValues[1].toLongOrNull() ?: return raw
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    val formatted = buildString {
+        if (hours > 0L) append("${hours}h ")
+        if (minutes > 0L || hours > 0L) append("${minutes}m")
+        if (hours == 0L && minutes == 0L) append("${seconds}s")
+    }.trim()
+    return raw.replaceRange(match.range, "retry after $formatted")
 }
