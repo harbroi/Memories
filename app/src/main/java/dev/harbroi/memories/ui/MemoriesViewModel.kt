@@ -370,7 +370,20 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
             _isSyncing.value = true
             try {
                 val localItems = queryDcimCameraMedia()
-                val cloudFiles = _allCloudFiles.value
+                var cloudFiles = _allCloudFiles.value
+                if (cloudFiles.isEmpty()) {
+                    val data = service.loadSavedMessagesData()
+                    cloudFiles = data.files
+                        .filter { it.isImage || it.isVideo }
+                        .sortedByDescending { it.dateMillis }
+                        .distinctBy { it.name.lowercase() }
+                    _allCloudFiles.value = cloudFiles
+                    if (cloudFiles.isNotEmpty()) {
+                        val known = prefs.getStringSet("uploaded_media_names", emptySet()).orEmpty().toMutableSet()
+                        cloudFiles.forEach { known.add(it.name.lowercase()) }
+                        prefs.edit().putStringSet("uploaded_media_names", known).apply()
+                    }
+                }
                 val deletedNames = if (ignoreDeleted) {
                     emptySet()
                 } else {

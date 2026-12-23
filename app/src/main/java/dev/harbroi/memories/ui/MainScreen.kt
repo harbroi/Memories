@@ -808,12 +808,17 @@ fun MainScreen(
                     else -> false
                 }
             }
+            val initialThumbPath = if (cloudItem != null) {
+                val thumbId = cloudItem.thumbnailFileId ?: cloudItem.fileId
+                thumbnailCache[thumbId]
+            } else null
             MediaViewerScreen(
                 target = target,
                 service = viewModel.service,
                 isLocked = cloudItem?.folderPath == TelegramService.LOCKED_FOLDER_PATH,
                 uploadProgress = localUploadProgress,
                 localFallbackUri = localFallbackUri,
+                initialThumbnailPath = initialThumbPath,
                 onBack = { viewingTarget = null },
                 onToggleLock = {
                     if (cloudItem != null) {
@@ -1532,7 +1537,7 @@ private fun SettingsScreen(
             enabled = !isSyncing,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (isSyncing) "Syncing..." else "Sync DCIM/Camera Now")
+            Text(if (isSyncing) "Syncing..." else "Sync Now")
         }
         if (!syncStatusText.isNullOrBlank()) {
             Text(syncStatusText, style = MaterialTheme.typography.bodySmall)

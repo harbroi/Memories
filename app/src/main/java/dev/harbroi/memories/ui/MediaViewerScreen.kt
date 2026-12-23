@@ -90,6 +90,7 @@ import kotlin.math.ln
 import kotlin.math.tan
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -127,6 +128,7 @@ fun MediaViewerScreen(
     isLocked: Boolean,
     uploadProgress: Float? = null,
     localFallbackUri: String? = null,
+    initialThumbnailPath: String? = null,
     onBack: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
@@ -151,6 +153,8 @@ fun MediaViewerScreen(
     var showLockConfirm by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var dragOffsetX by remember(target) { mutableFloatStateOf(0f) }
+    var imageScale by remember(target) { mutableFloatStateOf(1f) }
+    var panOffset by remember(target) { mutableStateOf(Offset.Zero) }
     var localImagePath by remember(target) { mutableStateOf<String?>(null) }
     var isLoadingImage by remember(target) {
         mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
@@ -306,11 +310,11 @@ fun MediaViewerScreen(
                                 totalDy += (currentY - lastY)
                                 lastX = currentX
                                 lastY = currentY
-                                if (totalDy < -90f && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
+                                if (totalDy < -90f && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) && imageScale <= 1.05f) {
                                     dragOffsetX = 0f
                                     showInfoSheet = true
                                     triggered = true
-                                } else if (kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
+                                } else if (imageScale <= 1.05f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
                                     dragOffsetX = totalDx
                                     if (totalDx < -140f && onNext != null) {
                                         dragOffsetX = 0f
@@ -373,25 +377,39 @@ fun MediaViewerScreen(
             } else {
                 val imageModel: Any? = when (target) {
                     is MediaPreviewTarget.Cloud -> localImagePath?.let { File(it) }
+                        ?: initialThumbnailPath?.let { File(it) }
                     is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
                 }
-                if (isLoadingImage) {
-                    CircularProgressIndicator(color = Color.White)
-                } else if (imageModel != null) {
-                    var scale by remember(target) { mutableFloatStateOf(1f) }
+                if (imageModel != null) {
                     AsyncImage(
                         model = imageModel,
                         contentDescription = title,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, _, zoom, _ ->
-                                    scale = (scale * zoom).coerceIn(1f, 4f)
+                            .pointerInput(target) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val newScale = (imageScale * zoom).coerceIn(1f, 4f)
+                                    imageScale = newScale
+                                    panOffset = if (newScale > 1.05f) {
+                                        panOffset + pan
+                                    } else {
+                                        Offset.Zero
+                                    }
                                 }
                             }
-                            .graphicsLayer(scaleX = scale, scaleY = scale)
+                            .graphicsLayer(
+                                scaleX = imageScale,
+                                scaleY = imageScale,
+                                translationX = panOffset.x,
+                                translationY = panOffset.y
+                            )
                     )
+                    if (isLoadingImage) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                } else if (isLoadingImage) {
+                    CircularProgressIndicator(color = Color.White)
                 } else {
                     Text("Unable to load image", color = Color.White)
                 }
