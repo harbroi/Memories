@@ -254,6 +254,9 @@ fun MainScreen(
         }
     ) {
         val isSelectionMode = selectedMessageIds.isNotEmpty()
+        BackHandler(enabled = selectedSection != SidebarSection.PHOTOS && viewingTarget == null && !isSelectionMode) {
+            viewModel.selectSection(SidebarSection.PHOTOS)
+        }
         BackHandler(enabled = isSelectionMode) {
             selectedMessageIds = emptySet()
         }
@@ -1513,7 +1516,7 @@ private fun SettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-sync DCIM/Camera", style = MaterialTheme.typography.bodyLarge)
+                Text("Auto-sync Media", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "Automatically back up new photos and videos from DCIM/Camera",
                     style = MaterialTheme.typography.bodySmall,
