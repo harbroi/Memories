@@ -1477,7 +1477,7 @@ private fun AboutScreen() {
             style = MaterialTheme.typography.bodyLarge
         )
         Text(
-            text = "Storage: Unlimited Storage (2 GB max per file)",
+            text = "Storage: Unlimited (2 GB max per file)",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
