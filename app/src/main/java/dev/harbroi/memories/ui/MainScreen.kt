@@ -15,6 +15,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -327,10 +329,13 @@ fun MainScreen(
                 },
                 title = { Text("Update Available (v${update.versionName})") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (update.releaseNotes.isNotBlank()) {
                             Text(
-                                text = update.releaseNotes.take(400),
+                                text = formatReleaseNotes(update.releaseNotes),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         } else {
@@ -1645,4 +1650,19 @@ private fun formatVideoDuration(millis: Long): String {
     } else {
         String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
     }
+}
+
+private fun formatReleaseNotes(raw: String): String {
+    return raw.lines()
+        .map { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("#") -> trimmed.trimStart('#').trim()
+                trimmed.startsWith("- ") -> "• ${trimmed.removePrefix("- ").trim()}"
+                trimmed.startsWith("* ") -> "• ${trimmed.removePrefix("* ").trim()}"
+                else -> trimmed
+            }.replace("**", "")
+        }
+        .joinToString("\n")
+        .trim()
 }
