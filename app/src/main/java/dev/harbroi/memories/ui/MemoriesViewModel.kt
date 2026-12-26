@@ -89,7 +89,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _autoSyncEnabled = MutableStateFlow(prefs.getBoolean("auto_sync_camera", false))
     val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
 
-    private val _gridColumns = MutableStateFlow(prefs.getInt("grid_columns", 2).coerceIn(2, 4))
+    private val _gridColumns = MutableStateFlow(prefs.getInt("grid_columns", 4).coerceIn(2, 4))
     val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
 
     private val _isLockedFolderUnlocked = MutableStateFlow(false)
