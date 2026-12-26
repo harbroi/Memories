@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -201,8 +203,10 @@ fun MainScreen(
     }
 
     val locationByName by viewModel.locationByName.collectAsState()
+    val tripHighlights by viewModel.tripHighlights.collectAsState()
 
     var viewingTarget by remember { mutableStateOf<MediaPreviewTarget?>(null) }
+    var customPreviewList by remember { mutableStateOf<List<MediaPreviewTarget>?>(null) }
     var selectedMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLockConfirmDialog by remember { mutableStateOf(false) }
@@ -703,69 +707,413 @@ fun MainScreen(
                     }
 
                     SidebarSection.MEMORIES -> {
-                        val endCal = Calendar.getInstance().apply {
-                            add(Calendar.YEAR, -1)
-                            set(Calendar.HOUR_OF_DAY, 23)
-                            set(Calendar.MINUTE, 59)
-                            set(Calendar.SECOND, 59)
-                            set(Calendar.MILLISECOND, 999)
-                        }
-                        val startCal = Calendar.getInstance().apply {
-                            add(Calendar.YEAR, -1)
-                            add(Calendar.DAY_OF_YEAR, -2)
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        val startMillis = startCal.timeInMillis
-                        val endMillis = endCal.timeInMillis
-                        val memoryFiles = allCloudFiles
-                            .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
-                            .filter { it.isImage && it.dateMillis in startMillis..endMillis }
-                            .sortedByDescending { it.dateMillis }
-                            .map { GalleryEntry.Cloud(it) }
-
-                        GooglePhotosTimelineGrid(
-                            entries = memoryFiles,
-                            columns = gridColumns,
-                            onColumnsChanged = { viewModel.setGridColumns(it) },
-                            thumbnailCache = thumbnailCache,
-                            selectedMessageIds = selectedMessageIds,
-                            onToggleDaySelection = { dayIds ->
-                                val allSelected = dayIds.all { it in selectedMessageIds }
-                                selectedMessageIds = if (allSelected) {
-                                    selectedMessageIds - dayIds.toSet()
-                                } else {
-                                    selectedMessageIds + dayIds
-                                }
-                            },
-                            emptyMessage = "No memories",
-                            onRequestThumbnail = { viewModel.loadThumbnail(it) },
-                            onClick = { entry ->
-                                                        if (isSelectionMode && entry is GalleryEntry.Cloud) {
-                                    val id = entry.item.messageId
-                                    selectedMessageIds = if (id in selectedMessageIds) {
-                                        selectedMessageIds - id
-                                    } else {
-                                        selectedMessageIds + id
+                        val todayCal = Calendar.getInstance()
+                        val currentYear = todayCal.get(Calendar.YEAR)
+                        val memoriesByYearsAgo = remember(allCloudFiles, currentYear) {
+                            val grouped = sortedMapOf<Int, MutableList<TelegramFileItem>>()
+                            val nonLockedImages = allCloudFiles.filter {
+                                it.folderPath != TelegramService.LOCKED_FOLDER_PATH && it.isImage
+                            }
+                            for (item in nonLockedImages) {
+                                val itemCal = Calendar.getInstance().apply { timeInMillis = item.dateMillis }
+                                val itemYear = itemCal.get(Calendar.YEAR)
+                                val yearsAgo = currentYear - itemYear
+                                if (yearsAgo >= 1) {
+                                    val startCal = Calendar.getInstance().apply {
+                                        set(Calendar.YEAR, itemYear)
+                                        set(Calendar.MONTH, todayCal.get(Calendar.MONTH))
+                                        set(Calendar.DAY_OF_MONTH, todayCal.get(Calendar.DAY_OF_MONTH))
+                                        add(Calendar.DAY_OF_YEAR, -2)
+                                        set(Calendar.HOUR_OF_DAY, 0)
+                                        set(Calendar.MINUTE, 0)
+                                        set(Calendar.SECOND, 0)
+                                        set(Calendar.MILLISECOND, 0)
                                     }
-                                } else {
-                                    viewingTarget = when (entry) {
-                                        is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(entry.item)
-                                        is GalleryEntry.Local -> MediaPreviewTarget.Local(entry.item)
+                                    val endCal = Calendar.getInstance().apply {
+                                        set(Calendar.YEAR, itemYear)
+                                        set(Calendar.MONTH, todayCal.get(Calendar.MONTH))
+                                        set(Calendar.DAY_OF_MONTH, todayCal.get(Calendar.DAY_OF_MONTH))
+                                        set(Calendar.HOUR_OF_DAY, 23)
+                                        set(Calendar.MINUTE, 59)
+                                        set(Calendar.SECOND, 59)
+                                        set(Calendar.MILLISECOND, 999)
                                     }
-                                }
-                            },
-                            onLongClick = { entry ->
-                                if (entry is GalleryEntry.Cloud) {
-                                    selectedMessageIds = selectedMessageIds + entry.item.messageId
+                                    if (item.dateMillis in startCal.timeInMillis..endCal.timeInMillis) {
+                                        grouped.getOrPut(yearsAgo) { mutableListOf() }.add(item)
+                                    }
                                 }
                             }
-                        )
+                            grouped.mapValues { (_, list) -> list.sortedByDescending { it.dateMillis } }
+                        }
+
+                        val memoryFiles = remember(memoriesByYearsAgo) {
+                            memoriesByYearsAgo.entries
+                                .sortedBy { it.key }
+                                .flatMap { it.value }
+                                .map { GalleryEntry.Cloud(it) }
+                        }
+
+                        val favoriteFiles = remember(allCloudFiles) {
+                            allCloudFiles.filter {
+                                it.folderPath != TelegramService.LOCKED_FOLDER_PATH && it.isFavorite
+                            }.sortedByDescending { it.dateMillis }
+                        }
+
+                        val bestOfTitle = remember(currentYear, todayCal.get(Calendar.MONTH)) {
+                            if (todayCal.get(Calendar.MONTH) == Calendar.DECEMBER) {
+                                "Year-in-Review $currentYear"
+                            } else {
+                                val prevMonthCal = (todayCal.clone() as Calendar).apply { add(Calendar.MONTH, -1) }
+                                "Best of ${SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(prevMonthCal.time)}"
+                            }
+                        }
+                        val bestOfFiles = remember(allCloudFiles, currentYear, todayCal.get(Calendar.MONTH)) {
+                            val startCal = (todayCal.clone() as Calendar).apply {
+                                if (get(Calendar.MONTH) == Calendar.DECEMBER) {
+                                    set(Calendar.MONTH, Calendar.JANUARY)
+                                    set(Calendar.DAY_OF_MONTH, 1)
+                                } else {
+                                    add(Calendar.MONTH, -1)
+                                    set(Calendar.DAY_OF_MONTH, 1)
+                                }
+                                set(Calendar.HOUR_OF_DAY, 0)
+                                set(Calendar.MINUTE, 0)
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            val endCal = (todayCal.clone() as Calendar).apply {
+                                if (get(Calendar.MONTH) != Calendar.DECEMBER) {
+                                    add(Calendar.MONTH, -1)
+                                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                                }
+                                set(Calendar.HOUR_OF_DAY, 23)
+                                set(Calendar.MINUTE, 59)
+                                set(Calendar.SECOND, 59)
+                                set(Calendar.MILLISECOND, 999)
+                            }
+                            val candidates = allCloudFiles.filter {
+                                it.folderPath != TelegramService.LOCKED_FOLDER_PATH &&
+                                    it.isImage &&
+                                    it.dateMillis in startCal.timeInMillis..endCal.timeInMillis
+                            }
+                            val favs = candidates.filter { it.isFavorite }.sortedByDescending { it.dateMillis }
+                            val others = candidates.filter { !it.isFavorite }.shuffled()
+                            (favs + others).take(12)
+                        }
+
+                        val recentHighlights = remember(allCloudFiles) {
+                            val cutoff = System.currentTimeMillis() - 14L * 86_400_000L
+                            val recent = allCloudFiles.filter {
+                                it.folderPath != TelegramService.LOCKED_FOLDER_PATH &&
+                                    it.isImage &&
+                                    it.dateMillis >= cutoff
+                            }.sortedBy { it.dateMillis }
+
+                            val bursts = mutableListOf<MutableList<TelegramFileItem>>()
+                            for (item in recent) {
+                                val lastBurst = bursts.lastOrNull()
+                                if (lastBurst == null || item.dateMillis - lastBurst.last().dateMillis > 30_000L) {
+                                    bursts.add(mutableListOf(item))
+                                } else {
+                                    lastBurst.add(item)
+                                }
+                            }
+                            bursts.map { burst ->
+                                burst.maxWithOrNull(compareBy<TelegramFileItem> { it.isFavorite }.thenBy { it.size })!!
+                            }.sortedByDescending { it.dateMillis }.take(12)
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (recentHighlights.isNotEmpty()) {
+                                Text(
+                                    text = "Recent Highlights",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    lazyItems(recentHighlights, key = { "recent_${it.messageId}" }) { item ->
+                                        val thumbId = item.thumbnailFileId ?: item.fileId
+                                        val thumbPath = thumbnailCache[thumbId]
+                                        LaunchedEffect(thumbId) {
+                                            if (thumbPath == null) {
+                                                viewModel.loadThumbnail(thumbId)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(110.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    customPreviewList = recentHighlights.map { MediaPreviewTarget.Cloud(it) }
+                                                    viewingTarget = MediaPreviewTarget.Cloud(item)
+                                                }
+                                        ) {
+                                            if (thumbPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbPath),
+                                                    contentDescription = item.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (bestOfFiles.isNotEmpty()) {
+                                Text(
+                                    text = bestOfTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    lazyItems(bestOfFiles, key = { "best_${it.messageId}" }) { item ->
+                                        val thumbId = item.thumbnailFileId ?: item.fileId
+                                        val thumbPath = thumbnailCache[thumbId]
+                                        LaunchedEffect(thumbId) {
+                                            if (thumbPath == null) {
+                                                viewModel.loadThumbnail(thumbId)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(110.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    customPreviewList = bestOfFiles.map { MediaPreviewTarget.Cloud(it) }
+                                                    viewingTarget = MediaPreviewTarget.Cloud(item)
+                                                }
+                                        ) {
+                                            if (thumbPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbPath),
+                                                    contentDescription = item.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (tripHighlights.isNotEmpty()) {
+                                Text(
+                                    text = "Trips & Highlights",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    lazyItems(tripHighlights, key = { "trip_${it.coverItem.messageId}" }) { trip ->
+                                        val thumbId = trip.coverItem.thumbnailFileId ?: trip.coverItem.fileId
+                                        val thumbPath = thumbnailCache[thumbId]
+                                        LaunchedEffect(thumbId) {
+                                            if (thumbPath == null) {
+                                                viewModel.loadThumbnail(thumbId)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(180.dp)
+                                                .height(130.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    customPreviewList = trip.items.map { MediaPreviewTarget.Cloud(it) }
+                                                    viewingTarget = MediaPreviewTarget.Cloud(trip.coverItem)
+                                                }
+                                        ) {
+                                            if (thumbPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbPath),
+                                                    contentDescription = trip.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.35f))
+                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = trip.title,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2
+                                                )
+                                                Text(
+                                                    text = "${trip.items.size} photo(s)",
+                                                    color = Color.White.copy(alpha = 0.85f),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (favoriteFiles.isNotEmpty()) {
+                                Text(
+                                    text = "Favorites",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    lazyItems(favoriteFiles, key = { "fav_${it.messageId}" }) { fav ->
+                                        val thumbId = fav.thumbnailFileId ?: fav.fileId
+                                        val thumbPath = thumbnailCache[thumbId]
+                                        LaunchedEffect(thumbId) {
+                                            if (thumbPath == null) {
+                                                viewModel.loadThumbnail(thumbId)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(110.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    customPreviewList = favoriteFiles.map { MediaPreviewTarget.Cloud(it) }
+                                                    viewingTarget = MediaPreviewTarget.Cloud(fav)
+                                                }
+                                        ) {
+                                            if (thumbPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbPath),
+                                                    contentDescription = fav.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (memoriesByYearsAgo.isNotEmpty()) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    lazyItems(memoriesByYearsAgo.entries.toList(), key = { it.key }) { (yearsAgo, itemsForYear) ->
+                                        val cover = itemsForYear.first()
+                                        val thumbId = cover.thumbnailFileId ?: cover.fileId
+                                        val thumbPath = thumbnailCache[thumbId]
+                                        LaunchedEffect(thumbId) {
+                                            if (thumbPath == null) {
+                                                viewModel.loadThumbnail(thumbId)
+                                            }
+                                        }
+                                        val label = if (yearsAgo == 1) "1 Year Ago" else "$yearsAgo Years Ago"
+                                        Box(
+                                            modifier = Modifier
+                                                .width(136.dp)
+                                                .height(180.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable {
+                                                    customPreviewList = itemsForYear.map { MediaPreviewTarget.Cloud(it) }
+                                                    viewingTarget = MediaPreviewTarget.Cloud(cover)
+                                                }
+                                        ) {
+                                            if (thumbPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbPath),
+                                                    contentDescription = label,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.32f))
+                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${itemsForYear.size} photo(s)",
+                                                    color = Color.White.copy(alpha = 0.85f),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            GooglePhotosTimelineGrid(
+                                entries = memoryFiles,
+                                columns = gridColumns,
+                                onColumnsChanged = { viewModel.setGridColumns(it) },
+                                thumbnailCache = thumbnailCache,
+                                selectedMessageIds = selectedMessageIds,
+                                emptyMessage = "No memories",
+                                onToggleDaySelection = { dayIds ->
+                                    val allSelected = dayIds.all { it in selectedMessageIds }
+                                    selectedMessageIds = if (allSelected) {
+                                        selectedMessageIds - dayIds.toSet()
+                                    } else {
+                                        selectedMessageIds + dayIds
+                                    }
+                                },
+                                onRequestThumbnail = { viewModel.loadThumbnail(it) },
+                                onClick = { entry ->
+                                    if (isSelectionMode && entry is GalleryEntry.Cloud) {
+                                        val id = entry.item.messageId
+                                        selectedMessageIds = if (id in selectedMessageIds) {
+                                            selectedMessageIds - id
+                                        } else {
+                                            selectedMessageIds + id
+                                        }
+                                    } else {
+                                        viewingTarget = when (entry) {
+                                            is GalleryEntry.Cloud -> MediaPreviewTarget.Cloud(entry.item)
+                                            is GalleryEntry.Local -> MediaPreviewTarget.Local(entry.item)
+                                        }
+                                    }
+                                },
+                                onLongClick = { entry ->
+                                    if (entry is GalleryEntry.Cloud) {
+                                        selectedMessageIds = selectedMessageIds + entry.item.messageId
+                                    }
+                                }
+                            )
+                        }
                     }
 
-                    SidebarSection.LOCKED -> {
+                        SidebarSection.LOCKED -> {
                         LaunchedEffect(selectedSection, isLockedUnlocked) {
                             if (!isLockedUnlocked) {
                                 onRequestBiometricUnlock()
@@ -853,20 +1201,27 @@ fun MainScreen(
         }
 
         if (viewingTarget != null) {
-            BackHandler { viewingTarget = null }
+            BackHandler {
+                viewingTarget = null
+                customPreviewList = null
+            }
             val rawTarget = viewingTarget!!
-            val target = if (rawTarget is MediaPreviewTarget.Local) {
-                val cloudMatch = allCloudFiles.find {
-                    it.name.equals(rawTarget.item.displayName, ignoreCase = true)
+            val target = when (rawTarget) {
+                is MediaPreviewTarget.Cloud -> {
+                    val latest = allCloudFiles.find { it.messageId == rawTarget.item.messageId }
+                    MediaPreviewTarget.Cloud(latest ?: rawTarget.item)
                 }
-                if (cloudMatch != null) {
-                    MediaPreviewTarget.Cloud(cloudMatch)
-                } else {
-                    val isBackedUpNow = localCameraItems.find { it.id == rawTarget.item.id }?.isUploaded == true
-                    MediaPreviewTarget.Local(rawTarget.item.copy(isUploaded = isBackedUpNow))
+                is MediaPreviewTarget.Local -> {
+                    val cloudMatch = allCloudFiles.find {
+                        it.name.equals(rawTarget.item.displayName, ignoreCase = true)
+                    }
+                    if (cloudMatch != null) {
+                        MediaPreviewTarget.Cloud(cloudMatch)
+                    } else {
+                        val isBackedUpNow = localCameraItems.find { it.id == rawTarget.item.id }?.isUploaded == true
+                        MediaPreviewTarget.Local(rawTarget.item.copy(isUploaded = isBackedUpNow))
+                    }
                 }
-            } else {
-                rawTarget
             }
             val cloudItem = (target as? MediaPreviewTarget.Cloud)?.item
             val localUploadProgress = if (target is MediaPreviewTarget.Local) {
@@ -875,7 +1230,7 @@ fun MainScreen(
             val localFallbackUri = if (target is MediaPreviewTarget.Cloud) {
                 localCameraItems.find { it.displayName.equals(target.item.name, ignoreCase = true) }?.uriString
             } else null
-            val currentPreviewList: List<MediaPreviewTarget> = when (selectedSection) {
+            val currentPreviewList: List<MediaPreviewTarget> = customPreviewList ?: when (selectedSection) {
                 SidebarSection.PHOTOS -> {
                     val cloudEntries = allCloudFiles
                         .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
@@ -895,6 +1250,16 @@ fun MainScreen(
                             is GalleryEntry.Local -> MediaPreviewTarget.Local(it.item)
                         }
                     }
+                }
+                SidebarSection.MEMORIES -> {
+                    allCloudFiles
+                        .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                        .map { MediaPreviewTarget.Cloud(it) }
+                }
+                SidebarSection.MEMORIES -> {
+                    allCloudFiles
+                        .filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                        .map { MediaPreviewTarget.Cloud(it) }
                 }
                 SidebarSection.LOCKED -> {
                     allCloudFiles
@@ -923,7 +1288,10 @@ fun MainScreen(
                 uploadProgress = localUploadProgress,
                 localFallbackUri = localFallbackUri,
                 initialThumbnailPath = initialThumbPath,
-                onBack = { viewingTarget = null },
+                onBack = {
+                    viewingTarget = null
+                    customPreviewList = null
+                },
                 onToggleLock = {
                     if (cloudItem != null) {
                         if (cloudItem.folderPath == TelegramService.LOCKED_FOLDER_PATH) {
@@ -948,6 +1316,9 @@ fun MainScreen(
                 onUploadLocal = { local ->
                     viewModel.uploadUris(listOf(Uri.parse(local.uriString)), "/")
                 },
+                onToggleFavorite = if (cloudItem != null) {
+                    { viewModel.toggleFavorite(cloudItem) }
+                } else null,
                 onPrevious = if (currentIdx > 0) {
                     { viewingTarget = currentPreviewList[currentIdx - 1] }
                 } else null,
@@ -1852,19 +2223,45 @@ private fun formatVideoDuration(millis: Long): String {
     }
 }
 
-private fun formatReleaseNotes(raw: String): String {
-    return raw.lines()
-        .map { line ->
+private fun formatReleaseNotes(raw: String): androidx.compose.ui.text.AnnotatedString {
+    val boldRegex = Regex("""\*\*(.+?)\*\*""")
+    val lines = raw.lines()
+    return androidx.compose.ui.text.buildAnnotatedString {
+        lines.forEachIndexed { index, line ->
             val trimmed = line.trim()
-            when {
-                trimmed.startsWith("#") -> trimmed.trimStart('#').trim()
+            val isHeading = trimmed.startsWith("#")
+            val formattedLine = when {
+                isHeading -> trimmed.trimStart('#').trim()
                 trimmed.startsWith("- ") -> "• ${trimmed.removePrefix("- ").trim()}"
                 trimmed.startsWith("* ") -> "• ${trimmed.removePrefix("* ").trim()}"
                 else -> trimmed
-            }.replace("**", "")
+            }
+
+            if (isHeading) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                append(formattedLine.replace("**", ""))
+                pop()
+            } else {
+                var lastIndex = 0
+                for (match in boldRegex.findAll(formattedLine)) {
+                    if (match.range.first > lastIndex) {
+                        append(formattedLine.substring(lastIndex, match.range.first))
+                    }
+                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                    append(match.groupValues[1])
+                    pop()
+                    lastIndex = match.range.last + 1
+                }
+                if (lastIndex < formattedLine.length) {
+                    append(formattedLine.substring(lastIndex))
+                }
+            }
+
+            if (index < lines.lastIndex) {
+                append("\n")
+            }
         }
-        .joinToString("\n")
-        .trim()
+    }
 }
 
 private fun matchesWildcard(text: String, query: String): Boolean {
