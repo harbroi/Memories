@@ -47,6 +47,7 @@ class TelegramService private constructor(private val context: Context) {
         private const val CREATED_AT_PREFIX = "\uD83D\uDCC5 "
         private const val FOLDER_MARKER_TAG = "#HBackupFolder"
         private const val HBACKUP_TAG = "#HBackup"
+        private const val FAVORITE_TAG = "#Favorite"
 
         const val MAX_FILE_SIZE_REGULAR = 2000L * 1024 * 1024
 
@@ -422,7 +423,8 @@ class TelegramService private constructor(private val context: Context) {
                             mimeType = doc.mimeType ?: "application/octet-stream",
                             thumbnailFileId = doc.thumbnail?.file?.id,
                             isPhoto = false,
-                            uploadedDateMillis = uploadedMillis
+                            uploadedDateMillis = uploadedMillis,
+                            isFavorite = caption.contains(FAVORITE_TAG)
                         )
                         if (item.isImage || item.isVideo) {
                             files.add(item)
@@ -451,7 +453,8 @@ class TelegramService private constructor(private val context: Context) {
                                         .firstOrNull { it.width >= 240 }?.photo?.id
                                         ?: photo.sizes.firstOrNull()?.photo?.id,
                                     isPhoto = true,
-                                    uploadedDateMillis = uploadedMillis
+                                    uploadedDateMillis = uploadedMillis,
+                                    isFavorite = caption.contains(FAVORITE_TAG)
                                 )
                             )
                         }
@@ -476,7 +479,8 @@ class TelegramService private constructor(private val context: Context) {
                                 thumbnailFileId = video.thumbnail?.file?.id,
                                 isPhoto = false,
                                 uploadedDateMillis = uploadedMillis,
-                                durationSeconds = video.duration
+                                durationSeconds = video.duration,
+                                isFavorite = caption.contains(FAVORITE_TAG)
                             )
                         )
                     }
@@ -653,13 +657,17 @@ class TelegramService private constructor(private val context: Context) {
     suspend fun moveFileToFolder(
         messageId: Long,
         targetFolderPath: String,
-        createdAtMillis: Long? = null
+        createdAtMillis: Long? = null,
+        isFavorite: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val chatId = ensureSavedMessagesChatId()
         val norm = normalizeFolderPath(targetFolderPath)
         val captionLines = mutableListOf("$FOLDER_PREFIX$norm")
         if (createdAtMillis != null && createdAtMillis > 0L) {
             captionLines.add("$CREATED_AT_PREFIX$createdAtMillis")
+        }
+        if (isFavorite) {
+            captionLines.add(FAVORITE_TAG)
         }
         captionLines.add(HBACKUP_TAG)
         val caption = captionLines.joinToString("\n")
@@ -673,6 +681,13 @@ class TelegramService private constructor(private val context: Context) {
             )
         )
     }
+
+    suspend fun setFavorite(
+        messageId: Long,
+        folderPath: String,
+        createdAtMillis: Long?,
+        isFavorite: Boolean
+    ) = moveFileToFolder(messageId, folderPath, createdAtMillis, isFavorite)
 
     suspend fun deleteMessages(messageIds: List<Long>) {
         if (messageIds.isEmpty()) return

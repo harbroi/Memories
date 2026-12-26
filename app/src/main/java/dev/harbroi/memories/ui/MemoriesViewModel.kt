@@ -59,6 +59,12 @@ data class AppUpdateInfo(
     val apkName: String
 )
 
+data class TripHighlight(
+    val title: String,
+    val coverItem: TelegramFileItem,
+    val items: List<TelegramFileItem>
+)
+
 class MemoriesViewModel(application: Application) : AndroidViewModel(application) {
 
     val service: TelegramService = TelegramService.getInstance(application)
@@ -118,6 +124,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
 
     private val _locationByName = MutableStateFlow<Map<String, String>>(emptyMap())
     val locationByName: StateFlow<Map<String, String>> = _locationByName.asStateFlow()
+
+    private val _tripHighlights = MutableStateFlow<List<TripHighlight>>(emptyList())
+    val tripHighlights: StateFlow<List<TripHighlight>> = _tripHighlights.asStateFlow()
 
     private val _thumbnailCache = MutableStateFlow<Map<Int, String>>(emptyMap())
     val thumbnailCache: StateFlow<Map<Int, String>> = _thumbnailCache.asStateFlow()
@@ -232,6 +241,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     prefs.edit().putStringSet("uploaded_media_names", known).apply()
                 }
                 scanLocalCameraMedia()
+                computeTripHighlights()
                 if (_autoSyncEnabled.value) {
                     syncCameraFolder()
                 }
@@ -583,7 +593,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, TelegramService.LOCKED_FOLDER_PATH, item.dateMillis)
+                    service.moveFileToFolder(item.messageId, TelegramService.LOCKED_FOLDER_PATH, item.dateMillis, item.isFavorite)
                 }
                 refreshAll()
             } catch (e: Exception) {
@@ -597,11 +607,36 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, "/", item.dateMillis)
+                    service.moveFileToFolder(item.messageId, "/", item.dateMillis, item.isFavorite)
                 }
                 refreshAll()
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to unlock"
+            }
+        }
+    }
+
+    fun toggleFavorite(item: TelegramFileItem) {
+        val newFav = !item.isFavorite
+        _allCloudFiles.update { list ->
+            list.map { if (it.messageId == item.messageId) it.copy(isFavorite = newFav) else it }
+        }
+        android.widget.Toast.makeText(
+            getApplication(),
+            if (newFav) "Added to Favorites" else "Removed from Favorites",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+        viewModelScope.launch {
+            try {
+                service.setFavorite(
+                    messageId = item.messageId,
+                    folderPath = item.folderPath,
+                    createdAtMillis = item.dateMillis,
+                    isFavorite = newFav
+                )
+                refreshAll()
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to update favorite"
             }
         }
     }
@@ -1093,6 +1128,96 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                     }
                 } catch (_: Exception) {
                 }
+            }
+        }
+    }
+
+    private fun computeTripHighlights() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val geocoder = android.location.Geocoder(app, java.util.Locale.getDefault())
+                val localByName = _localCameraItems.value.associateBy { it.displayName.lowercase() }
+                val cloudImages = _allCloudFiles.value.filter {
+                    it.folderPath != TelegramService.LOCKED_FOLDER_PATH && it.isImage
+                }
+                if (cloudImages.isEmpty()) return@launch
+
+                data class GeoItem(val item: TelegramFileItem, val lat: Double, val lng: Double)
+                val geoItems = mutableListOf<GeoItem>()
+                for (item in cloudImages) {
+                    val local = localByName[item.name.lowercase()] ?: continue
+                    try {
+                        val rawUri = Uri.parse(local.uriString)
+                        val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                MediaStore.setRequireOriginal(rawUri)
+                            } catch (_: Exception) {
+                                rawUri
+                            }
+                        } else rawUri
+                        app.contentResolver.openInputStream(exifUri)?.use { input ->
+                            val exif = ExifInterface(input)
+                            val arr = FloatArray(2)
+                            @Suppress("DEPRECATION")
+                            if (exif.getLatLong(arr) && (arr[0] != 0f || arr[1] != 0f)) {
+                                geoItems.add(GeoItem(item, arr[0].toDouble(), arr[1].toDouble()))
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                if (geoItems.size < 3) return@launch
+
+                val homeBucket = geoItems
+                    .groupBy { "${(it.lat * 10).toInt()},${(it.lng * 10).toInt()}" }
+                    .maxByOrNull { it.value.size }
+                    ?.value ?: return@launch
+                val homeLat = homeBucket.map { it.lat }.average()
+                val homeLng = homeBucket.map { it.lng }.average()
+
+                val awayItems = geoItems.filter { g ->
+                    val res = FloatArray(1)
+                    android.location.Location.distanceBetween(homeLat, homeLng, g.lat, g.lng, res)
+                    res[0] > 25_000f
+                }.sortedBy { it.item.dateMillis }
+
+                if (awayItems.isEmpty()) {
+                    _tripHighlights.value = emptyList()
+                    return@launch
+                }
+
+                val clusters = mutableListOf<MutableList<GeoItem>>()
+                for (g in awayItems) {
+                    val last = clusters.lastOrNull()
+                    if (last == null || g.item.dateMillis - last.last().item.dateMillis > 2L * 86_400_000L) {
+                        clusters.add(mutableListOf(g))
+                    } else {
+                        last.add(g)
+                    }
+                }
+
+                val monthFmt = java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.getDefault())
+                val highlights = clusters.filter { it.size >= 2 }.map { cluster ->
+                    val rep = cluster[cluster.size / 2]
+                    val city = try {
+                        @Suppress("DEPRECATION")
+                        val addr = geocoder.getFromLocation(rep.lat, rep.lng, 1)?.firstOrNull()
+                        addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea ?: "Trip"
+                    } catch (_: Exception) {
+                        "Trip"
+                    }
+                    val dateStr = monthFmt.format(java.util.Date(cluster.first().item.dateMillis))
+                    val title = if (city == "Trip") "Trip — $dateStr" else "Trip to $city — $dateStr"
+                    TripHighlight(
+                        title = title,
+                        coverItem = cluster.first().item,
+                        items = cluster.map { it.item }
+                    )
+                }.reversed()
+
+                _tripHighlights.value = highlights
+            } catch (_: Exception) {
             }
         }
     }

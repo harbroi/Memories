@@ -37,7 +37,8 @@ data class TelegramFileItem(
     val thumbnailFileId: Int? = null,
     val isPhoto: Boolean = false,
     val uploadedDateMillis: Long = dateMillis,
-    val durationSeconds: Int = 0
+    val durationSeconds: Int = 0,
+    val isFavorite: Boolean = false
 ) {
     val isImage: Boolean
         get() = isPhoto || mimeType.startsWith("image/", ignoreCase = true) ||

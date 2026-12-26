@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -136,6 +138,7 @@ fun MediaViewerScreen(
     onDelete: () -> Unit,
     onDownload: (() -> Unit)? = null,
     onUploadLocal: ((LocalMediaItem) -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null
 ) {
@@ -238,6 +241,21 @@ fun MediaViewerScreen(
                     ) {
                         when (target) {
                             is MediaPreviewTarget.Cloud -> {
+                                if (onToggleFavorite != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (target.item.isFavorite) "Unfavorite" else "Favorite") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (target.item.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            onToggleFavorite()
+                                        }
+                                    )
+                                }
                                 if (onDownload != null) {
                                     DropdownMenuItem(
                                         text = { Text("Download") },
