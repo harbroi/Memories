@@ -11,6 +11,7 @@ import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -90,6 +92,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -221,52 +224,10 @@ fun MainScreen(
         }
     }
 
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Memories",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = userProfile.displayName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HorizontalDivider()
-                Spacer(modifier = Modifier.height(8.dp))
-
-                SidebarSection.entries.forEach { section ->
-                    val icon = when (section) {
-                        SidebarSection.PHOTOS -> Icons.Default.PhotoLibrary
-                        SidebarSection.MEMORIES -> Icons.Default.AutoAwesome
-                        SidebarSection.LOCKED -> Icons.Default.Lock
-                        SidebarSection.SETTINGS -> Icons.Default.Settings
-                        SidebarSection.ABOUT -> Icons.Default.Info
-                    }
-                    NavigationDrawerItem(
-                        label = { Text(section.label) },
-                        selected = selectedSection == section,
-                        onClick = {
-                            viewModel.selectSection(section)
-                            scope.launch { drawerState.close() }
-                        },
-                        icon = { Icon(icon, contentDescription = section.label) },
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-            }
-        }
-    ) {
         val isSelectionMode = selectedMessageIds.isNotEmpty()
         BackHandler(enabled = selectedSection != SidebarSection.PHOTOS && viewingTarget == null && !isSelectionMode) {
             viewModel.selectSection(SidebarSection.PHOTOS)
@@ -447,19 +408,26 @@ fun MainScreen(
                 } else {
                     TopAppBar(
                         title = {
-                            if (selectedSection == SidebarSection.PHOTOS) {
-                                val backedUpCount = allCloudFiles.count {
-                                    it.folderPath != TelegramService.LOCKED_FOLDER_PATH
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.login_logo),
+                                    contentDescription = "Memories",
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                )
+                                if (selectedSection == SidebarSection.PHOTOS) {
+                                    val backedUpCount = allCloudFiles.count {
+                                        it.folderPath != TelegramService.LOCKED_FOLDER_PATH
+                                    }
+                                    val formatted = java.text.NumberFormat.getInstance().format(backedUpCount)
+                                    Text("Photos ($formatted)")
+                                } else {
+                                    Text(selectedSection.label)
                                 }
-                                val formatted = java.text.NumberFormat.getInstance().format(backedUpCount)
-                                Text("Photos ($formatted)")
-                            } else {
-                                Text(selectedSection.label)
-                            }
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Default.Menu, contentDescription = "Menu")
                             }
                         },
                         actions = {
@@ -513,35 +481,6 @@ fun MainScreen(
                         }
                     )
                 }
-            },
-            floatingActionButton = {
-                val isScrolledDown by remember {
-                    derivedStateOf {
-                        gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
-                    }
-                }
-                val showScrollToTop = (selectedSection == SidebarSection.PHOTOS ||
-                    selectedSection == SidebarSection.MEMORIES ||
-                    (selectedSection == SidebarSection.LOCKED && isLockedUnlocked)) &&
-                    isScrolledDown
-
-                if (showScrollToTop) {
-                    SmallFloatingActionButton(
-                        onClick = {
-                            scope.launch {
-                                gridState.animateScrollToItem(0)
-                            }
-                        },
-                        containerColor = Color.Black,
-                        contentColor = Color.White,
-                        elevation = FloatingActionButtonDefaults.elevation(
-                            defaultElevation = 8.dp,
-                            pressedElevation = 12.dp
-                        )
-                    ) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top")
-                    }
-                }
             }
         ) { padding ->
             Column(
@@ -556,20 +495,40 @@ fun MainScreen(
                     OutlinedTextField(
                         value = locationSearchQuery,
                         onValueChange = { locationSearchQuery = it },
-                        placeholder = { Text("Search location (e.g. makati, *city*)") },
+                        placeholder = {
+                            Text(
+                                "Search location",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall,
                         singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        shape = RoundedCornerShape(24.dp),
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         trailingIcon = {
-                            IconButton(onClick = {
-                                locationSearchQuery = ""
-                                showLocationSearch = false
-                            }) {
-                                Icon(Icons.Default.Close, contentDescription = "Close search")
+                            IconButton(
+                                onClick = {
+                                    locationSearchQuery = ""
+                                    showLocationSearch = false
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close search",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
                 if (!autoSyncEnabled && selectedSection == SidebarSection.PHOTOS) {
@@ -636,7 +595,28 @@ fun MainScreen(
                             }
                         }
                         if (showJumpToDateDialog) {
-                            val datePickerState = rememberDatePickerState()
+                            val localDayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+                            val utcDayFmt = remember {
+                                SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                                }
+                            }
+                            val availableDays = remember(combinedAll) {
+                                combinedAll.map { entry ->
+                                    val millis = when (entry) {
+                                        is GalleryEntry.Cloud -> entry.dateMillis
+                                        is GalleryEntry.Local -> entry.dateMillis
+                                    }
+                                    localDayFmt.format(Date(millis))
+                                }.toSet()
+                            }
+                            val datePickerState = rememberDatePickerState(
+                                selectableDates = object : SelectableDates {
+                                    override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                                        return utcDayFmt.format(Date(utcTimeMillis)) in availableDays
+                                    }
+                                }
+                            )
                             DatePickerDialog(
                                 onDismissRequest = { showJumpToDateDialog = false },
                                 confirmButton = {
@@ -666,7 +646,12 @@ fun MainScreen(
                                     }
                                 }
                             ) {
-                                DatePicker(state = datePickerState)
+                                DatePicker(
+                                    state = datePickerState,
+                                    title = null,
+                                    headline = null,
+                                    showModeToggle = false
+                                )
                             }
                         }
                         val localUriByName = remember(localCameraItems) {
@@ -855,7 +840,17 @@ fun MainScreen(
                 }
             }
         }
-    }
+
+        if (!isSelectionMode && viewingTarget == null) {
+            FloatingBottomNavBar(
+                selectedSection = selectedSection,
+                onSelectSection = { viewModel.selectSection(it) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+        }
 
         if (viewingTarget != null) {
             BackHandler { viewingTarget = null }
@@ -1084,7 +1079,8 @@ private fun GooglePhotosTimelineGrid(
                         value = withContext(Dispatchers.IO) {
                             val names = linkedSetOf<String>()
                             val geocoder = Geocoder(context, Locale.getDefault())
-                            for (entry in item.entriesForDay.take(10)) {
+                            for (entry in item.entriesForDay) {
+                                if (names.size >= 3) break
                                 try {
                                     val exif = when (entry) {
                                         is GalleryEntry.Cloud -> {
@@ -1141,7 +1137,13 @@ private fun GooglePhotosTimelineGrid(
                                 } catch (_: Exception) {
                                 }
                             }
-                            if (names.isEmpty()) null else names.joinToString(", ")
+                            val list = names.take(3)
+                            when (list.size) {
+                                0 -> null
+                                1 -> list[0]
+                                2 -> "${list[0]} & ${list[1]}"
+                                else -> "${list[0]}, ${list[1]} & ${list[2]}"
+                            }
                         }
                     }
 
@@ -1620,43 +1622,81 @@ private fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Backup & Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-sync Media", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Automatically back up new photos and videos from DCIM/Camera",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(checked = autoSyncEnabled, onCheckedChange = onAutoSyncChanged)
-        }
-
-        Button(
-            onClick = onSyncNow,
-            enabled = !isSyncing,
+        Text(
+            text = "Backup & Sync",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (isSyncing) "Syncing..." else "Sync Now")
-        }
-        if (!syncStatusText.isNullOrBlank()) {
-            Text(syncStatusText, style = MaterialTheme.typography.bodySmall)
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-sync Media", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Automatically back up new photos and videos from DCIM/Camera",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(checked = autoSyncEnabled, onCheckedChange = onAutoSyncChanged)
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                Button(
+                    onClick = onSyncNow,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isSyncing) "Syncing..." else "Sync Now")
+                }
+                if (!syncStatusText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(syncStatusText, style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
 
-        HorizontalDivider()
-        Text("Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("Signed in as $userName", style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
-            Text("Log Out")
+        Text(
+            text = "Account",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Signed in as $userName", style = MaterialTheme.typography.bodyMedium)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+                    Text("Log Out")
+                }
+            }
         }
     }
 }
@@ -1845,4 +1885,109 @@ private fun matchesWildcard(text: String, query: String): Boolean {
         append(".*")
     }
     return Regex(regexPattern, RegexOption.IGNORE_CASE).matches(text)
+}
+
+@Composable
+private fun FloatingBottomNavBar(
+    selectedSection: SidebarSection,
+    onSelectSection: (SidebarSection) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showMenu by remember { mutableStateOf(false) }
+    val isMenuSection = selectedSection == SidebarSection.SETTINGS || selectedSection == SidebarSection.ABOUT
+
+    Surface(
+        shape = RoundedCornerShape(32.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
+        shadowElevation = 10.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingNavItem(
+                label = "Photos",
+                icon = Icons.Default.PhotoLibrary,
+                selected = selectedSection == SidebarSection.PHOTOS,
+                onClick = { onSelectSection(SidebarSection.PHOTOS) }
+            )
+            FloatingNavItem(
+                label = "Memories",
+                icon = Icons.Default.AutoAwesome,
+                selected = selectedSection == SidebarSection.MEMORIES,
+                onClick = { onSelectSection(SidebarSection.MEMORIES) }
+            )
+            FloatingNavItem(
+                label = "Locked",
+                icon = Icons.Default.Lock,
+                selected = selectedSection == SidebarSection.LOCKED,
+                onClick = { onSelectSection(SidebarSection.LOCKED) }
+            )
+            Box {
+                FloatingNavItem(
+                    label = "Menu",
+                    icon = Icons.Default.Menu,
+                    selected = isMenuSection,
+                    onClick = { showMenu = true }
+                )
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Settings") },
+                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            onSelectSection(SidebarSection.SETTINGS)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("About") },
+                        leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            onSelectSection(SidebarSection.ABOUT)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingNavItem(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+        modifier = Modifier
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            )
+        }
+    }
 }

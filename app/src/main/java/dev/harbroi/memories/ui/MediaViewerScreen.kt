@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -97,6 +98,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -179,13 +181,54 @@ fun MediaViewerScreen(
                     navigationIconContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
-                title = { Text(title, maxLines = 1) },
+                title = {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        scope.launch {
+                            val shareUri: Uri? = when (target) {
+                                is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
+                                is MediaPreviewTarget.Cloud -> {
+                                    val path = localImagePath ?: service.downloadFileSync(target.item.fileId, priority = 32)
+                                    path?.let {
+                                        FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            File(it)
+                                        )
+                                    }
+                                }
+                            }
+                            if (shareUri != null) {
+                                val mime = when (target) {
+                                    is MediaPreviewTarget.Local -> target.item.mimeType
+                                    is MediaPreviewTarget.Cloud -> target.item.mimeType
+                                }
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = mime
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share"))
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share")
+                    }
+                    IconButton(onClick = { showInfoSheet = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "Media Info")
+                    }
                     IconButton(onClick = { showOptionsMenu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "More options")
                     }
@@ -193,48 +236,6 @@ fun MediaViewerScreen(
                         expanded = showOptionsMenu,
                         onDismissRequest = { showOptionsMenu = false }
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Share") },
-                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                            onClick = {
-                                showOptionsMenu = false
-                                scope.launch {
-                                    val shareUri: Uri? = when (target) {
-                                        is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
-                                        is MediaPreviewTarget.Cloud -> {
-                                            val path = localImagePath ?: service.downloadFileSync(target.item.fileId, priority = 32)
-                                            path?.let {
-                                                FileProvider.getUriForFile(
-                                                    context,
-                                                    "${context.packageName}.fileprovider",
-                                                    File(it)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (shareUri != null) {
-                                        val mime = when (target) {
-                                            is MediaPreviewTarget.Local -> target.item.mimeType
-                                            is MediaPreviewTarget.Cloud -> target.item.mimeType
-                                        }
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = mime
-                                            putExtra(Intent.EXTRA_STREAM, shareUri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "Share"))
-                                    }
-                                }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Media Info") },
-                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
-                            onClick = {
-                                showOptionsMenu = false
-                                showInfoSheet = true
-                            }
-                        )
                         when (target) {
                             is MediaPreviewTarget.Cloud -> {
                                 if (onDownload != null) {
@@ -387,6 +388,18 @@ fun MediaViewerScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
+                            .pointerInput(target) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (imageScale > 1.05f) {
+                                            imageScale = 1f
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            imageScale = 2.5f
+                                        }
+                                    }
+                                )
+                            }
                             .pointerInput(target) {
                                 detectTransformGestures { _, pan, zoom, _ ->
                                     val newScale = (imageScale * zoom).coerceIn(1f, 4f)
