@@ -21,6 +21,17 @@ class AutoSyncWorker(
         if (!prefs.getBoolean("auto_sync_camera", false)) {
             return Result.success()
         }
+        if (prefs.getBoolean("wifi_only_sync", true)) {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val onWifi = caps != null && (
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                )
+            if (!onWifi) {
+                return Result.retry()
+            }
+        }
 
         val service = TelegramService.getInstance(applicationContext)
         service.onAppResumed()

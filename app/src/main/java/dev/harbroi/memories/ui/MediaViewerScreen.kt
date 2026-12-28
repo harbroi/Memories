@@ -140,7 +140,10 @@ fun MediaViewerScreen(
     onUploadLocal: ((LocalMediaItem) -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
-    onNext: (() -> Unit)? = null
+    onNext: (() -> Unit)? = null,
+    isStoryMode: Boolean = false,
+    storyCount: Int = 0,
+    storyIndex: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -173,17 +176,73 @@ fun MediaViewerScreen(
         }
     }
 
+    var isStoryPaused by remember { mutableStateOf(false) }
+    var storyProgress by remember(target) { mutableFloatStateOf(0f) }
+
+    if (isStoryMode && !isVideo) {
+        LaunchedEffect(target, isStoryPaused, isLoadingImage) {
+            if (!isStoryPaused && !isLoadingImage) {
+                val totalDurationMs = 5000L
+                val stepMs = 50L
+                val startProgress = storyProgress
+                val remainingMs = ((1f - startProgress) * totalDurationMs).toLong().coerceAtLeast(0L)
+                val steps = (remainingMs / stepMs).toInt().coerceAtLeast(1)
+                for (i in 1..steps) {
+                    kotlinx.coroutines.delay(stepMs)
+                    storyProgress = (startProgress + (1f - startProgress) * (i.toFloat() / steps)).coerceIn(0f, 1f)
+                }
+                storyProgress = 1f
+                (onNext ?: onBack).invoke()
+            }
+        }
+    }
+
     Scaffold(
         containerColor = Color.Black,
         topBar = {
-            TopAppBar(
-                modifier = Modifier.statusBarsPadding(),
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black.copy(alpha = 0.6f),
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White,
-                    actionIconContentColor = Color.White
-                ),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .statusBarsPadding()
+            ) {
+                if (isStoryMode && storyCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (i in 0 until storyCount) {
+                            val progress = when {
+                                i < storyIndex -> 1f
+                                i == storyIndex -> storyProgress
+                                else -> 0f
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.3f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(3.dp)
+                                        .fillMaxWidth(progress)
+                                        .background(Color.White)
+                                )
+                            }
+                        }
+                    }
+                }
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White
+                    ),
                 title = {
                     Text(
                         text = title,
@@ -198,6 +257,15 @@ fun MediaViewerScreen(
                     }
                 },
                 actions = {
+                    if (isStoryMode) {
+                        TextButton(onClick = { isStoryPaused = !isStoryPaused }) {
+                            Text(
+                                text = if (isStoryPaused) "Paused" else "Pause",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                     IconButton(onClick = {
                         scope.launch {
                             val shareUri: Uri? = when (target) {
@@ -304,6 +372,7 @@ fun MediaViewerScreen(
                     }
                 }
             )
+            }
         }
     ) { padding ->
         Box(
@@ -408,6 +477,15 @@ fun MediaViewerScreen(
                             .fillMaxSize()
                             .pointerInput(target) {
                                 detectTapGestures(
+                                    onTap = { offset ->
+                                        if (isStoryMode && imageScale <= 1.05f) {
+                                            if (offset.x < size.width * 0.35f) {
+                                                onPrevious?.invoke()
+                                            } else {
+                                                (onNext ?: onBack).invoke()
+                                            }
+                                        }
+                                    },
                                     onDoubleTap = {
                                         if (imageScale > 1.05f) {
                                             imageScale = 1f

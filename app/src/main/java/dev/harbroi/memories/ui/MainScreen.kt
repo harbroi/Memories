@@ -186,6 +186,7 @@ fun MainScreen(
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncStatusText by viewModel.syncStatusText.collectAsState()
     val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
+    val wifiOnlySync by viewModel.wifiOnlySync.collectAsState()
     val isLockedUnlocked by viewModel.isLockedFolderUnlocked.collectAsState()
     val thumbnailCache by viewModel.thumbnailCache.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
@@ -312,16 +313,21 @@ fun MainScreen(
                 title = { Text("Update Available (v${update.versionName})") },
                 text = {
                     Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (update.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = formatReleaseNotes(update.releaseNotes),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        } else {
-                            Text("A new version of Memories is available.")
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            if (update.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = formatReleaseNotes(update.releaseNotes),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            } else {
+                                Text("A new version of Memories is available.")
+                            }
                         }
                         if (updateDownloadProgress != null) {
                             LinearProgressIndicator(
@@ -1170,6 +1176,8 @@ fun MainScreen(
                         SettingsScreen(
                             autoSyncEnabled = autoSyncEnabled,
                             onAutoSyncChanged = { viewModel.setAutoSyncEnabled(it) },
+                            wifiOnlySync = wifiOnlySync,
+                            onWifiOnlySyncChanged = { viewModel.setWifiOnlySync(it) },
                             isSyncing = isSyncing,
                             syncStatusText = syncStatusText,
                             onSyncNow = { viewModel.syncCameraFolder(ignoreDeleted = true) },
@@ -1288,6 +1296,9 @@ fun MainScreen(
                 uploadProgress = localUploadProgress,
                 localFallbackUri = localFallbackUri,
                 initialThumbnailPath = initialThumbPath,
+                isStoryMode = customPreviewList != null,
+                storyCount = customPreviewList?.size ?: 0,
+                storyIndex = currentIdx.coerceAtLeast(0),
                 onBack = {
                     viewingTarget = null
                     customPreviewList = null
@@ -1984,6 +1995,8 @@ private fun MediaLargeTile(
 private fun SettingsScreen(
     autoSyncEnabled: Boolean,
     onAutoSyncChanged: (Boolean) -> Unit,
+    wifiOnlySync: Boolean,
+    onWifiOnlySyncChanged: (Boolean) -> Unit,
     isSyncing: Boolean,
     syncStatusText: String?,
     onSyncNow: () -> Unit,
@@ -2025,6 +2038,28 @@ private fun SettingsScreen(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Switch(checked = autoSyncEnabled, onCheckedChange = onAutoSyncChanged)
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wi-Fi Only Sync", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Only back up media when connected to Wi-Fi",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(checked = wifiOnlySync, onCheckedChange = onWifiOnlySyncChanged)
                 }
 
                 HorizontalDivider(

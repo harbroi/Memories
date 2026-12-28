@@ -95,6 +95,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _autoSyncEnabled = MutableStateFlow(prefs.getBoolean("auto_sync_camera", false))
     val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
 
+    private val _wifiOnlySync = MutableStateFlow(prefs.getBoolean("wifi_only_sync", true))
+    val wifiOnlySync: StateFlow<Boolean> = _wifiOnlySync.asStateFlow()
+
     private val _gridColumns = MutableStateFlow(prefs.getInt("grid_columns", 4).coerceIn(2, 4))
     val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
 
@@ -177,18 +180,36 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setWifiOnlySync(enabled: Boolean) {
+        _wifiOnlySync.value = enabled
+        prefs.edit().putBoolean("wifi_only_sync", enabled).apply()
+        if (_autoSyncEnabled.value) {
+            scheduleBackgroundSync(true)
+        }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
     private fun scheduleBackgroundSync(enabled: Boolean) {
         val workManager = WorkManager.getInstance(getApplication())
         if (enabled) {
+            val networkType = if (_wifiOnlySync.value) NetworkType.UNMETERED else NetworkType.CONNECTED
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiredNetworkType(networkType)
                 .build()
             val request = PeriodicWorkRequestBuilder<AutoSyncWorker>(15, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
             workManager.enqueueUniquePeriodicWork(
                 "memories_auto_sync",
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         } else {
@@ -379,6 +400,10 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
 
     fun syncCameraFolder(ignoreDeleted: Boolean = false) {
         if (syncJob?.isActive == true) return
+        if (_wifiOnlySync.value && !isOnWifi()) {
+            _syncStatusText.value = "Sync paused: Wi-Fi only is enabled"
+            return
+        }
         uploadsCancelled = false
         syncJob = viewModelScope.launch {
             _isSyncing.value = true
