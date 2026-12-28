@@ -11,6 +11,7 @@ import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -188,6 +189,7 @@ fun MainScreen(
     val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
     val wifiOnlySync by viewModel.wifiOnlySync.collectAsState()
     val moveProgressText by viewModel.moveProgressText.collectAsState()
+    val isDarkMode by viewModel.isDarkMode.collectAsState()
     val isLockedUnlocked by viewModel.isLockedFolderUnlocked.collectAsState()
     val thumbnailCache by viewModel.thumbnailCache.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
@@ -1204,6 +1206,8 @@ fun MainScreen(
                             onAutoSyncChanged = { viewModel.setAutoSyncEnabled(it) },
                             wifiOnlySync = wifiOnlySync,
                             onWifiOnlySyncChanged = { viewModel.setWifiOnlySync(it) },
+                            isDarkMode = isDarkMode,
+                            onDarkModeChanged = { viewModel.setDarkMode(it) },
                             isSyncing = isSyncing,
                             syncStatusText = syncStatusText,
                             onSyncNow = { viewModel.syncCameraFolder(ignoreDeleted = true) },
@@ -1442,9 +1446,35 @@ private fun GooglePhotosTimelineGrid(
                 }
             }
     ) {
+        val smoothFlingBehavior = remember {
+            val decay = androidx.compose.animation.core.exponentialDecay<Float>(frictionMultiplier = 0.55f)
+            object : androidx.compose.foundation.gestures.FlingBehavior {
+                override suspend fun androidx.compose.foundation.gestures.ScrollScope.performFling(
+                    initialVelocity: Float
+                ): Float {
+                    if (kotlin.math.abs(initialVelocity) <= 1f) return initialVelocity
+                    var velocityLeft = initialVelocity
+                    var lastValue = 0f
+                    androidx.compose.animation.core.AnimationState(
+                        initialValue = 0f,
+                        initialVelocity = initialVelocity
+                    ).animateDecay(decay) {
+                        val delta = value - lastValue
+                        val consumed = scrollBy(delta)
+                        lastValue = value
+                        velocityLeft = this.velocity
+                        if (kotlin.math.abs(delta - consumed) > 0.5f) {
+                            this.cancelAnimation()
+                        }
+                    }
+                    return velocityLeft
+                }
+            }
+        }
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(columns),
+            flingBehavior = smoothFlingBehavior,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2034,6 +2064,8 @@ private fun SettingsScreen(
     onAutoSyncChanged: (Boolean) -> Unit,
     wifiOnlySync: Boolean,
     onWifiOnlySyncChanged: (Boolean) -> Unit,
+    isDarkMode: Boolean,
+    onDarkModeChanged: (Boolean) -> Unit,
     isSyncing: Boolean,
     syncStatusText: String?,
     onSyncNow: () -> Unit,
@@ -2115,6 +2147,38 @@ private fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(syncStatusText, style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+
+        Text(
+            text = "Display",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Dark Mode", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Use dark theme",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(checked = isDarkMode, onCheckedChange = onDarkModeChanged)
             }
         }
 

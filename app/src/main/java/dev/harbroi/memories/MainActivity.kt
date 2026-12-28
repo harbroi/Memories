@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -19,6 +20,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,13 +49,31 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         requestMediaPermissions()
         requestBatteryOptimizationExemptionIfNeeded()
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
+            val isDarkMode by viewModel.isDarkMode.collectAsState()
+            LaunchedEffect(isDarkMode) {
+                val barStyle = if (isDarkMode) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+            val colorScheme = if (isDarkMode) {
+                darkColorScheme(
                     primary = Color.White,
                     onPrimary = Color.Black,
                     secondary = Color.White,
@@ -60,7 +81,18 @@ class MainActivity : FragmentActivity() {
                     background = Color.Black,
                     surface = Color(0xFF121212)
                 )
-            ) {
+            } else {
+                lightColorScheme(
+                    primary = Color.Black,
+                    onPrimary = Color.White,
+                    secondary = Color.Black,
+                    onSecondary = Color.White,
+                    background = Color.White,
+                    surface = Color(0xFFF7F7F7),
+                    surfaceVariant = Color(0xFFEDEDED)
+                )
+            }
+            MaterialTheme(colorScheme = colorScheme) {
                 Surface {
                     val authStep by viewModel.authStep.collectAsState()
                     val authError by viewModel.authError.collectAsState()

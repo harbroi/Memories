@@ -98,6 +98,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _wifiOnlySync = MutableStateFlow(prefs.getBoolean("wifi_only_sync", true))
     val wifiOnlySync: StateFlow<Boolean> = _wifiOnlySync.asStateFlow()
 
+    private val _isDarkMode = MutableStateFlow(prefs.getBoolean("dark_mode", true))
+    val isDarkMode: StateFlow<Boolean> = _isDarkMode.asStateFlow()
+
     private val _gridColumns = MutableStateFlow(prefs.getInt("grid_columns", 4).coerceIn(2, 4))
     val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
 
@@ -189,6 +192,11 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         if (_autoSyncEnabled.value) {
             scheduleBackgroundSync(true)
         }
+    }
+
+    fun setDarkMode(enabled: Boolean) {
+        _isDarkMode.value = enabled
+        prefs.edit().putBoolean("dark_mode", enabled).apply()
     }
 
     private fun isOnWifi(): Boolean {
