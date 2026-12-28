@@ -512,14 +512,21 @@ class TelegramService private constructor(private val context: Context) {
         val uploadFile = File(uploadDir, safeName)
         var sentToTdlib = false
         try {
-            val sourceUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val sourceUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                uri.authority == android.provider.MediaStore.AUTHORITY
+            ) {
                 try {
                     android.provider.MediaStore.setRequireOriginal(uri)
                 } catch (_: Exception) {
                     uri
                 }
             } else uri
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+            val inputStream = try {
+                context.contentResolver.openInputStream(sourceUri)
+            } catch (_: Exception) {
+                null
+            } ?: context.contentResolver.openInputStream(uri)
+            inputStream?.use { input ->
                 FileOutputStream(uploadFile).use { output ->
                     input.copyTo(output)
                 }

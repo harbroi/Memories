@@ -104,6 +104,9 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     private val _isLockedFolderUnlocked = MutableStateFlow(false)
     val isLockedFolderUnlocked: StateFlow<Boolean> = _isLockedFolderUnlocked.asStateFlow()
 
+    private val _moveProgressText = MutableStateFlow<String?>(null)
+    val moveProgressText: StateFlow<String?> = _moveProgressText.asStateFlow()
+
     private val _uploadJobs = MutableStateFlow<List<UploadJob>>(emptyList())
     val uploadJobs: StateFlow<List<UploadJob>> = _uploadJobs.asStateFlow()
 
@@ -586,6 +589,7 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    _errorMessage.value = e.message ?: "Upload failed"
                     _uploadJobs.update { list ->
                         list.map {
                             if (it.id == job.id) {
@@ -614,29 +618,46 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun moveToLocked(items: List<TelegramFileItem>) {
-        if (items.isEmpty()) return
-        viewModelScope.launch {
-            try {
-                items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, TelegramService.LOCKED_FOLDER_PATH, item.dateMillis, item.isFavorite)
-                }
-                refreshAll()
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to move to Locked"
-            }
-        }
+        moveItemsToFolder(items, TelegramService.LOCKED_FOLDER_PATH, "Moving to Locked")
     }
 
     fun removeFromLocked(items: List<TelegramFileItem>) {
+        moveItemsToFolder(items, "/", "Unlocking")
+    }
+
+    private fun moveItemsToFolder(
+        items: List<TelegramFileItem>,
+        targetFolder: String,
+        label: String
+    ) {
         if (items.isEmpty()) return
         viewModelScope.launch {
+            var failedCount = 0
+            var lastError: String? = null
             try {
-                items.forEach { item ->
-                    service.moveFileToFolder(item.messageId, "/", item.dateMillis, item.isFavorite)
+                items.forEachIndexed { index, item ->
+                    _moveProgressText.value = "$label: ${index + 1}/${items.size}"
+                    try {
+                        service.moveFileToFolder(item.messageId, targetFolder, item.dateMillis, item.isFavorite)
+                        _allCloudFiles.update { list ->
+                            list.map {
+                                if (it.messageId == item.messageId) it.copy(folderPath = targetFolder) else it
+                            }
+                        }
+                    } catch (e: Exception) {
+                        failedCount++
+                        lastError = e.message
+                    }
+                    if (index < items.lastIndex) {
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
+                if (failedCount > 0) {
+                    _errorMessage.value = "$failedCount item(s) failed: ${lastError ?: "Unknown error"}"
                 }
                 refreshAll()
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to unlock"
+            } finally {
+                _moveProgressText.value = null
             }
         }
     }
@@ -1252,5 +1273,13 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
     fun sendPassword(password: String) = viewModelScope.launch { service.sendPassword(password) }
     fun sendEmail(email: String) = viewModelScope.launch { service.sendEmail(email) }
     fun sendEmailCode(code: String) = viewModelScope.launch { service.sendEmailCode(code) }
-    fun logout() = viewModelScope.launch { service.logout() }
+    fun logout() = viewModelScope.launch {
+        prefs.edit()
+            .remove("uploaded_media_names")
+            .remove("deleted_media_names")
+            .apply()
+        _allCloudFiles.value = emptyList()
+        _tripHighlights.value = emptyList()
+        service.logout()
+    }
 }

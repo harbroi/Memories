@@ -187,6 +187,7 @@ fun MainScreen(
     val syncStatusText by viewModel.syncStatusText.collectAsState()
     val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
     val wifiOnlySync by viewModel.wifiOnlySync.collectAsState()
+    val moveProgressText by viewModel.moveProgressText.collectAsState()
     val isLockedUnlocked by viewModel.isLockedFolderUnlocked.collectAsState()
     val thumbnailCache by viewModel.thumbnailCache.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
@@ -540,6 +541,31 @@ fun MainScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
+                }
+                if (!moveProgressText.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = moveProgressText!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
                 }
                 if (!autoSyncEnabled && selectedSection == SidebarSection.PHOTOS) {
                     Surface(
@@ -1362,12 +1388,23 @@ private fun GooglePhotosTimelineGrid(
     onLongClick: (GalleryEntry) -> Unit
 ) {
     if (entries.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = emptyMessage,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = emptyMessage,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         return
     }
@@ -2097,10 +2134,34 @@ private fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                var showLogoutConfirm by remember { mutableStateOf(false) }
                 Text("Signed in as $userName", style = MaterialTheme.typography.bodyMedium)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { showLogoutConfirm = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text("Log Out")
+                }
+                if (showLogoutConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showLogoutConfirm = false },
+                        title = { Text("Log Out?") },
+                        text = { Text("Are you sure you want to log out of your Telegram account?") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showLogoutConfirm = false
+                                onLogout()
+                            }) {
+                                Text("Log Out")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showLogoutConfirm = false }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
         }
