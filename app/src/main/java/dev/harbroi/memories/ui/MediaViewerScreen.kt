@@ -164,11 +164,19 @@ fun MediaViewerScreen(
     var imageScale by remember(target) { mutableFloatStateOf(1f) }
     var panOffset by remember(target) { mutableStateOf(Offset.Zero) }
     var localImagePath by remember(target) { mutableStateOf<String?>(null) }
+    var downloadedThumbPath by remember(target) { mutableStateOf<String?>(null) }
+    var fullImageLoaded by remember(target) { mutableStateOf(false) }
     var isLoadingImage by remember(target) {
         mutableStateOf(target is MediaPreviewTarget.Cloud && target.item.isImage)
     }
 
     if (target is MediaPreviewTarget.Cloud && target.item.isImage) {
+        val thumbFileId = target.item.thumbnailFileId
+        if (initialThumbnailPath == null && thumbFileId != null) {
+            LaunchedEffect(thumbFileId) {
+                downloadedThumbPath = service.downloadFileSync(thumbFileId, priority = 32)
+            }
+        }
         LaunchedEffect(target.item.fileId) {
             isLoadingImage = true
             localImagePath = service.downloadFileSync(target.item.fileId, priority = 32)
@@ -463,63 +471,80 @@ fun MediaViewerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val imageModel: Any? = when (target) {
+                val thumbModel: Any? = when (target) {
+                    is MediaPreviewTarget.Cloud -> (initialThumbnailPath ?: downloadedThumbPath)?.let { File(it) }
+                        ?: if (isStoryMode) localFallbackUri?.let { Uri.parse(it) } else null
+                    is MediaPreviewTarget.Local -> null
+                }
+                val fullModel: Any? = when (target) {
                     is MediaPreviewTarget.Cloud -> localImagePath?.let { File(it) }
-                        ?: initialThumbnailPath?.let { File(it) }
                     is MediaPreviewTarget.Local -> Uri.parse(target.item.uriString)
                 }
-                if (imageModel != null) {
-                    AsyncImage(
-                        model = imageModel,
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(target) {
-                                detectTapGestures(
-                                    onTap = { offset ->
-                                        if (isStoryMode && imageScale <= 1.05f) {
-                                            if (offset.x < size.width * 0.35f) {
-                                                onPrevious?.invoke()
-                                            } else {
-                                                (onNext ?: onBack).invoke()
-                                            }
-                                        }
-                                    },
-                                    onDoubleTap = {
-                                        if (imageScale > 1.05f) {
-                                            imageScale = 1f
-                                            panOffset = Offset.Zero
+                val hasVisual = thumbModel != null || fullModel != null
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(target) {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    if (isStoryMode && imageScale <= 1.05f) {
+                                        if (offset.x < size.width * 0.35f) {
+                                            onPrevious?.invoke()
                                         } else {
-                                            imageScale = 2.5f
+                                            (onNext ?: onBack).invoke()
                                         }
                                     }
-                                )
-                            }
-                            .pointerInput(target) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val newScale = (imageScale * zoom).coerceIn(1f, 4f)
-                                    imageScale = newScale
-                                    panOffset = if (newScale > 1.05f) {
-                                        panOffset + pan
+                                },
+                                onDoubleTap = {
+                                    if (imageScale > 1.05f) {
+                                        imageScale = 1f
+                                        panOffset = Offset.Zero
                                     } else {
-                                        Offset.Zero
+                                        imageScale = 2.5f
                                     }
                                 }
-                            }
-                            .graphicsLayer(
-                                scaleX = imageScale,
-                                scaleY = imageScale,
-                                translationX = panOffset.x,
-                                translationY = panOffset.y
                             )
-                    )
-                    if (isLoadingImage) {
-                        CircularProgressIndicator(color = Color.White)
+                        }
+                        .pointerInput(target) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val newScale = (imageScale * zoom).coerceIn(1f, 4f)
+                                imageScale = newScale
+                                panOffset = if (newScale > 1.05f) {
+                                    panOffset + pan
+                                } else {
+                                    Offset.Zero
+                                }
+                            }
+                        }
+                        .graphicsLayer(
+                            scaleX = imageScale,
+                            scaleY = imageScale,
+                            translationX = panOffset.x,
+                            translationY = panOffset.y
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (thumbModel != null && !fullImageLoaded) {
+                        AsyncImage(
+                            model = thumbModel,
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                } else if (isLoadingImage) {
+                    if (fullModel != null) {
+                        AsyncImage(
+                            model = fullModel,
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { fullImageLoaded = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                if (isLoadingImage) {
                     CircularProgressIndicator(color = Color.White)
-                } else {
+                } else if (!hasVisual) {
                     Text("Unable to load image", color = Color.White)
                 }
             }

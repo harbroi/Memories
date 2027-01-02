@@ -633,6 +633,17 @@ class MemoriesViewModel(application: Application) : AndroidViewModel(application
         moveItemsToFolder(items, "/", "Unlocking")
     }
 
+    fun createAlbum(albumName: String, items: List<TelegramFileItem>) {
+        val cleanName = albumName.trim().trim('/')
+        if (cleanName.isBlank() || items.size < 2) return
+        moveItemsToFolder(items, "/$cleanName", "Creating album")
+    }
+
+    fun deleteAlbum(items: List<TelegramFileItem>) {
+        if (items.isEmpty()) return
+        moveItemsToFolder(items, "/", "Deleting album")
+    }
+
     private fun moveItemsToFolder(
         items: List<TelegramFileItem>,
         targetFolder: String,

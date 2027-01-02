@@ -61,7 +61,9 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
@@ -1147,7 +1149,374 @@ fun MainScreen(
                         }
                     }
 
-                        SidebarSection.LOCKED -> {
+                        SidebarSection.ALBUM -> {
+                    var showCreateAlbumNameDialog by remember { mutableStateOf(false) }
+                    var pendingAlbumName by remember { mutableStateOf("") }
+                    var isSelectingAlbumMedia by remember { mutableStateOf(false) }
+                    var selectedAlbumMediaIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+                    var selectedAlbumFolder by remember { mutableStateOf<Pair<String, List<TelegramFileItem>>?>(null) }
+
+                    val albumGroups = remember(allCloudFiles) {
+                        allCloudFiles
+                            .filter {
+                                it.folderPath != TelegramService.LOCKED_FOLDER_PATH &&
+                                    it.folderPath.isNotBlank() &&
+                                    it.folderPath != "/"
+                            }
+                            .groupBy { it.folderPath }
+                            .entries
+                            .sortedBy { it.key }
+                            .toList()
+                    }
+                    val allNonLockedMedia = remember(allCloudFiles) {
+                        allCloudFiles.filter { it.folderPath != TelegramService.LOCKED_FOLDER_PATH }
+                    }
+
+                    if (isSelectingAlbumMedia) {
+                        BackHandler {
+                            isSelectingAlbumMedia = false
+                            selectedAlbumMediaIds = emptySet()
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = {
+                                        isSelectingAlbumMedia = false
+                                        selectedAlbumMediaIds = emptySet()
+                                    }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel")
+                                    }
+                                    Column {
+                                        Text(
+                                            text = pendingAlbumName.trim(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Select at least 2 photos (${selectedAlbumMediaIds.size} selected)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Button(
+                                    enabled = selectedAlbumMediaIds.size >= 2,
+                                    onClick = {
+                                        val selected = allNonLockedMedia.filter { it.messageId in selectedAlbumMediaIds }
+                                        viewModel.createAlbum(pendingAlbumName, selected)
+                                        isSelectingAlbumMedia = false
+                                        selectedAlbumMediaIds = emptySet()
+                                        pendingAlbumName = ""
+                                    }
+                                ) {
+                                    Text("Create Album")
+                                }
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                contentPadding = PaddingValues(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(allNonLockedMedia.size) { idx ->
+                                    val item = allNonLockedMedia[idx]
+                                    val isSelected = item.messageId in selectedAlbumMediaIds
+                                    val thumbId = item.thumbnailFileId ?: item.fileId
+                                    val thumbPath = thumbnailCache[thumbId]
+                                    if (thumbPath == null) {
+                                        LaunchedEffect(thumbId) {
+                                            viewModel.loadThumbnail(thumbId)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable {
+                                                selectedAlbumMediaIds = if (isSelected) {
+                                                    selectedAlbumMediaIds - item.messageId
+                                                } else {
+                                                    selectedAlbumMediaIds + item.messageId
+                                                }
+                                            }
+                                    ) {
+                                        if (thumbPath != null) {
+                                            AsyncImage(
+                                                model = File(thumbPath),
+                                                contentDescription = item.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (selectedAlbumFolder != null) {
+                        BackHandler { selectedAlbumFolder = null }
+                        val (folderKey, folderItems) = selectedAlbumFolder!!
+                        val folderTitle = if (folderKey == "/") "All Media" else folderKey.trimStart('/')
+                        var showAlbumMenu by remember { mutableStateOf(false) }
+                        var showDeleteAlbumConfirm by remember { mutableStateOf(false) }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { selectedAlbumFolder = null }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "Back to Albums"
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folderTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${folderItems.size} item${if (folderItems.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (folderKey != "/") {
+                                    Box {
+                                        IconButton(onClick = { showAlbumMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "Album options")
+                                        }
+                                        DropdownMenu(
+                                            expanded = showAlbumMenu,
+                                            onDismissRequest = { showAlbumMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Delete Album") },
+                                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                                onClick = {
+                                                    showAlbumMenu = false
+                                                    showDeleteAlbumConfirm = true
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (showDeleteAlbumConfirm) {
+                                AlertDialog(
+                                    onDismissRequest = { showDeleteAlbumConfirm = false },
+                                    title = { Text("Delete \"$folderTitle\"?") },
+                                    text = { Text("The album will be removed, and its photos will remain in All Media.") },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            showDeleteAlbumConfirm = false
+                                            viewModel.deleteAlbum(folderItems)
+                                            selectedAlbumFolder = null
+                                        }) {
+                                            Text("Delete")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { showDeleteAlbumConfirm = false }) {
+                                            Text("Cancel")
+                                        }
+                                    }
+                                )
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(gridColumns),
+                                contentPadding = PaddingValues(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(folderItems.size) { idx ->
+                                    val item = folderItems[idx]
+                                    val thumbId = item.thumbnailFileId ?: item.fileId
+                                    val thumbPath = thumbnailCache[thumbId]
+                                    if (thumbPath == null) {
+                                        LaunchedEffect(thumbId) {
+                                            viewModel.loadThumbnail(thumbId)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable {
+                                                customPreviewList = folderItems.map { MediaPreviewTarget.Cloud(it) }
+                                                viewingTarget = MediaPreviewTarget.Cloud(item)
+                                            }
+                                    ) {
+                                        if (thumbPath != null) {
+                                            AsyncImage(
+                                                model = File(thumbPath),
+                                                contentDescription = item.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clickable {
+                                            pendingAlbumName = ""
+                                            showCreateAlbumNameDialog = true
+                                        }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Create Album",
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = "Create Album",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                            items(albumGroups.size) { index ->
+                                val (folder, items) = albumGroups[index]
+                                val cover = items.firstOrNull()
+                                val thumbId = cover?.thumbnailFileId ?: cover?.fileId
+                                val thumbPath = thumbId?.let { thumbnailCache[it] }
+                                if (thumbId != null && thumbPath == null) {
+                                    LaunchedEffect(thumbId) {
+                                        viewModel.loadThumbnail(thumbId)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clickable {
+                                            selectedAlbumFolder = folder to items
+                                        }
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        if (thumbPath != null) {
+                                            AsyncImage(
+                                                model = File(thumbPath),
+                                                contentDescription = folder,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.BottomStart)
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .padding(10.dp)
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = if (folder == "/") "All Media" else folder.trimStart('/'),
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${items.size} item${if (items.size == 1) "" else "s"}",
+                                                    color = Color.White.copy(alpha = 0.8f),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showCreateAlbumNameDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showCreateAlbumNameDialog = false },
+                            title = { Text("Create Album") },
+                            text = {
+                                OutlinedTextField(
+                                    value = pendingAlbumName,
+                                    onValueChange = { pendingAlbumName = it },
+                                    label = { Text("Album Name") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = pendingAlbumName.trim().isNotEmpty(),
+                                    onClick = {
+                                        showCreateAlbumNameDialog = false
+                                        selectedAlbumMediaIds = emptySet()
+                                        isSelectingAlbumMedia = true
+                                    }
+                                ) {
+                                    Text("Next")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showCreateAlbumNameDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
+                }
+
+                SidebarSection.LOCKED -> {
                         LaunchedEffect(selectedSection, isLockedUnlocked) {
                             if (!isLockedUnlocked) {
                                 onRequestBiometricUnlock()
@@ -1315,6 +1684,19 @@ fun MainScreen(
                     else -> false
                 }
             }
+            val storyList = customPreviewList
+            if (storyList != null) {
+                LaunchedEffect(storyList) {
+                    storyList.forEach { previewTarget ->
+                        if (previewTarget is MediaPreviewTarget.Cloud) {
+                            val tId = previewTarget.item.thumbnailFileId ?: previewTarget.item.fileId
+                            if (thumbnailCache[tId] == null) {
+                                viewModel.loadThumbnail(tId)
+                            }
+                        }
+                    }
+                }
+            }
             val initialThumbPath = if (cloudItem != null) {
                 val thumbId = cloudItem.thumbnailFileId ?: cloudItem.fileId
                 thumbnailCache[thumbId]
@@ -1326,7 +1708,7 @@ fun MainScreen(
                 uploadProgress = localUploadProgress,
                 localFallbackUri = localFallbackUri,
                 initialThumbnailPath = initialThumbPath,
-                isStoryMode = customPreviewList != null,
+                isStoryMode = customPreviewList != null && selectedSection == SidebarSection.MEMORIES,
                 storyCount = customPreviewList?.size ?: 0,
                 storyIndex = currentIdx.coerceAtLeast(0),
                 onBack = {
@@ -2451,7 +2833,9 @@ private fun FloatingBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    val isMenuSection = selectedSection == SidebarSection.SETTINGS || selectedSection == SidebarSection.ABOUT
+    val isMenuSection = selectedSection == SidebarSection.LOCKED ||
+        selectedSection == SidebarSection.SETTINGS ||
+        selectedSection == SidebarSection.ABOUT
 
     Surface(
         shape = RoundedCornerShape(32.dp),
@@ -2477,10 +2861,10 @@ private fun FloatingBottomNavBar(
                 onClick = { onSelectSection(SidebarSection.MEMORIES) }
             )
             FloatingNavItem(
-                label = "Locked",
-                icon = Icons.Default.Lock,
-                selected = selectedSection == SidebarSection.LOCKED,
-                onClick = { onSelectSection(SidebarSection.LOCKED) }
+                label = "Album",
+                icon = Icons.Default.PhotoAlbum,
+                selected = selectedSection == SidebarSection.ALBUM,
+                onClick = { onSelectSection(SidebarSection.ALBUM) }
             )
             Box {
                 FloatingNavItem(
@@ -2493,6 +2877,14 @@ private fun FloatingBottomNavBar(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Locked") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            onSelectSection(SidebarSection.LOCKED)
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Settings") },
                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
@@ -2522,9 +2914,10 @@ private fun FloatingNavItem(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val selectedContentColor = MaterialTheme.colorScheme.onSurface
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+        color = if (selected) selectedContentColor.copy(alpha = 0.12f) else Color.Transparent,
         modifier = Modifier
             .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick)
@@ -2536,13 +2929,13 @@ private fun FloatingNavItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) selectedContentColor else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (selected) selectedContentColor else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             )
         }

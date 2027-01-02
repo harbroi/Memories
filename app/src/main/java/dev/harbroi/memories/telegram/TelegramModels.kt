@@ -13,6 +13,7 @@ enum class AuthStep {
 enum class SidebarSection(val label: String) {
     PHOTOS("Photos"),
     MEMORIES("Memories"),
+    ALBUM("Album"),
     LOCKED("Locked"),
     SETTINGS("Settings"),
     ABOUT("About")
